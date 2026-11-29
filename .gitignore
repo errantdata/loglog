@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Frontend
+web/node_modules/
+web/.vite/
+*.tsbuildinfo
+
+# Local LogLog runs & caches
+.loglog/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
