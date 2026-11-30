@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -195,3 +196,16 @@ def test_cli_freeze_standalone_html(tmp_path: Path) -> None:
     content = out_html.read_text(encoding="utf-8")
     assert "CLI Exported Report" in content
     assert '"max_step":6' in content
+
+
+def test_freeze_baseline_accepts_run_name(tmp_path: Path) -> None:
+    """`--baseline` / baselineRunKey may be a run name or ID; it is stored as the run key."""
+    from loglog.storage.reports import freeze_report
+    from loglog.storage.scanner import RunStore
+
+    ll_dir, tb_dir = _seed_mixed_workspace(tmp_path)
+    store = RunStore(roots=[ll_dir, tb_dir], state_dir=tmp_path / "state")
+    for requested in ("MoM-B", "runB", "scale/runB"):
+        res = freeze_report(store, title=f"baseline {requested}", view_settings={"baselineRunKey": requested})
+        payload = json.loads((Path(res["report_dir"]) / "report.json").read_text(encoding="utf-8"))
+        assert payload["view"]["baselineRunKey"] == "scale/runB", requested

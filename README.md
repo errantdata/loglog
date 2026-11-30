@@ -10,7 +10,7 @@ Zero API keys. Zero accounts. Zero Docker, Postgres, or TensorFlow dependencies.
 
 ![LogLog live scaling dashboard showing side-by-side TensorBoard and LogLog runs, KPI cards, synced crosshairs, and matched-X delta curves](docs/screenshots/dashboard-live.png)
 
-*Live dashboard comparing a streaming TensorBoard run (`tb · live`) alongside native LogLog runs (`ll`) on log-log token axes, with pinned `Δ` baseline (`1b-adamw`), exact synced crosshairs across all panels, and an interpolated Matched-X Eval Loss Delta chart.*
+*Live dashboard comparing a streaming TensorBoard run (`1b-swa-tb`, marked `live`) alongside native LogLog runs on log-log token axes, with `1b-adamw` pinned as the `Δ` baseline, exact synced crosshairs across all panels, and an interpolated Matched-X Eval Loss Delta chart.*
 
 ---
 
@@ -117,7 +117,7 @@ loglog serve ./.loglog ./tb_logs --port 6060 --open
 ### Scaling Curves, Synced Crosshairs & Customizable Layout
 
 - **Resizable & Foldable Sidebar:** Drag the sidebar edge (`228–560 px`), double-click the divider to reset, snap-collapse to a compact icon rail, or fold individual sections (**Chart Defaults**, **Runs**, **Quick Add Metric**, **Layout Views**). State persists automatically in `localStorage`.
-- **Customizable Run KPI Strip:** Displays a single-row ribbon for one run or top-accented comparison cards for multiple runs, complete with completion progress bars, live `tb · live` streaming badges, inline color pickers, double-click run renaming, **`★ Pin Δ`** baseline selection, and a **Customize KPIs** editor.
+- **Customizable Run KPI Strip:** Displays a single-row ribbon for one run or top-accented comparison cards for multiple runs, complete with completion progress bars, `live` badges for runs that are still logging, inline color pickers, double-click run renaming, one-click **Set baseline** for `Δ` panels, and a **Customize KPIs** editor.
 - **Exact Synced Crosshairs & Interactive Legends:** Every chart displays a top-docked legend with solid/dashed line swatches and a toggleable **`Stats`** table (Latest, Min, Max, Points). Hover a legend pill to isolate a curve, click to toggle visibility, or Shift+Click / double-click to solo. Moving the cursor over any plot draws a synchronized vertical hairline and exact pixel-segment intersection dots across *all* charts at the matching X value.
 - **Clean Per-Panel Popover Controls:** Each card exposes compact **`Axes`**, **`Smooth`**, **`Export`** (PNG + publication-ready vector SVG), and **`Panel`** (Edit, Full / ½ / ⅓ width, Reorder, Duplicate, Remove) popovers.
 - **Saved Views & Themes:** Save dashboard layouts to the local SQLite store, export/import views as JSON, and switch between **Dark**, **Light**, and **Paper** themes.

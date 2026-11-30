@@ -199,7 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_freeze.add_argument("--markdown", default="", help="Inline Markdown narrative")
     p_freeze.add_argument("--markdown-file", default=None, help="Path to Markdown narrative file")
     p_freeze.add_argument("--runs", default=None, help="Comma-separated run keys, IDs, or names to include")
-    p_freeze.add_argument("--baseline", default=None, help="Pinned baseline run key for Delta panels")
+    p_freeze.add_argument("--baseline", default=None, help="Baseline run (key, ID or name) for Delta panels")
     p_freeze.add_argument("--max-step", type=int, default=None, help="Freeze metrics at <= max_step")
     p_freeze.add_argument("--x-mode", choices=["step", "tokens", "wall", "metric"], default=None)
     p_freeze.add_argument("--x-metric", default=None, help="Metric name to use as X-axis")

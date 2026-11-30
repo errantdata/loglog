@@ -8,10 +8,11 @@ interface CodeDiffViewProps {
 }
 
 export function CodeDiffView({ diffText, emptyText = "No code patch captured for this run." }: CodeDiffViewProps) {
-  if (!diffText.trim()) {
+  const body = stripSnapshotHeader(diffText);
+  if (!body.trim()) {
     return <div class="panel-sub" style={{ padding: "8px 0" }}>{emptyText}</div>;
   }
-  const lines = diffText.split("\n");
+  const lines = body.split("\n");
   return (
     <pre class="code-diff">
       {lines.map((line, i) => {
@@ -33,6 +34,19 @@ export function CodeDiffView({ diffText, emptyText = "No code patch captured for
       })}
     </pre>
   );
+}
+
+/**
+ * code.patch files start with a "# LogLog Code Snapshot" comment block (repo, commit, branch,
+ * dirty…). The inspector already shows commit/branch/dirty above the diff, so drop the block.
+ */
+function stripSnapshotHeader(text: string): string {
+  if (!text.startsWith("# LogLog Code Snapshot")) return text;
+  const lines = text.split("\n");
+  let i = 0;
+  while (i < lines.length && lines[i].startsWith("#")) i++;
+  while (i < lines.length && !lines[i].trim()) i++;
+  return lines.slice(i).join("\n");
 }
 
 function fmtBytes(b: number): string {
@@ -304,14 +318,15 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
 
   const runMeta = runs.find((r) => r.run_key === runA);
   const loaded = !loading;
+  const diffBody = stripSnapshotHeader(codeDiff?.diff || "");
   const recorded: Record<InspectorTab, boolean> = {
-    code: Boolean(codeDiff?.diff?.trim() || codeDiff?.git_a?.commit),
+    code: Boolean(diffBody.trim() || codeDiff?.git_a?.commit),
     artifacts: Boolean(details?.artifacts.length),
     media: Boolean(details?.media.length),
     env: Boolean(details?.env?.trim()),
   };
   const nothingRecorded = loaded && !runB && !showTabs && !recorded.code && !recorded.artifacts && !recorded.media;
-  const cleanCommit = !runB && !codeDiff?.diff?.trim() && codeDiff?.git_a?.commit ? String(codeDiff.git_a.commit).slice(0, 10) : null;
+  const cleanCommit = !runB && !diffBody.trim() && codeDiff?.git_a?.commit ? String(codeDiff.git_a.commit).slice(0, 10) : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
@@ -379,8 +394,8 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
                 )}
               </div>
             )}
-            {codeDiff?.diff?.trim() ? (
-              <CodeDiffView diffText={codeDiff.diff} />
+            {diffBody.trim() ? (
+              <CodeDiffView diffText={diffBody} />
             ) : runB ? (
               <div class="inspector-empty">
                 <div class="inspector-empty-what">No differences between the two runs' code snapshots.</div>

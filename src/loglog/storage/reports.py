@@ -235,7 +235,18 @@ def freeze_report(
             if embedded_media:
                 media_tables_by_run[rk] = embedded_media
 
-    baseline_key = (view_settings or {}).get("baselineRunKey") or (selected_keys[0] if selected_keys else None)
+    # Accept a run key, ID or name for the baseline (same as `run_keys`), stored as the run key.
+    requested_baseline = (view_settings or {}).get("baselineRunKey")
+    baseline_key = next(
+        (
+            r["run_key"]
+            for r in selected_runs
+            if requested_baseline in (r["run_key"], r["id"], r["name"])
+        ),
+        selected_keys[0] if selected_keys else None,
+    )
+    if view_settings is not None and "baselineRunKey" in view_settings:
+        view_settings = {**view_settings, "baselineRunKey": baseline_key}
     resolved_panels = panels if panels is not None else build_default_panels(sorted(all_metric_names), baseline_key)
     cfg_diff = store.config_diff(run_keys=selected_keys, only_diff=False) if selected_keys else {"runs": [], "rows": [], "total_keys": 0, "identical_hidden": 0}
 

@@ -1102,19 +1102,24 @@ button, input, select, textarea {
   opacity: 0.45;
 }
 
+/* The run name keeps its full width; the action buttons wrap below it only when the card is
+   too narrow for both (never the other way round). */
 .stat-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   margin-bottom: 8px;
 }
 
 .stat-name-wrap {
   display: flex;
+  flex: 1 0 auto;
   align-items: center;
   gap: 7px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .color-swatch {
@@ -1171,6 +1176,7 @@ button, input, select, textarea {
   display: flex;
   align-items: center;
   gap: 4px;
+  margin-left: auto;
 }
 
 .stat-grid {
