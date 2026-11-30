@@ -5,7 +5,7 @@ import { ConfigDiffTable } from "./components/ConfigDiffTable";
 import { KpiStrip } from "./components/KpiStrip";
 import { MetricChart } from "./components/MetricChart";
 import { buildDefaultViewConfig } from "./lib/defaults";
-import type { DashboardViewConfig, FrozenReportPayload, XMode } from "./lib/types";
+import type { DashboardViewConfig, FrozenReportPayload, PanelConfig, XMode } from "./lib/types";
 
 declare global {
   interface Window {
@@ -31,6 +31,9 @@ export function ReportApp() {
       theme: (payload?.view?.theme as DashboardViewConfig["theme"]) || "dark",
     };
   });
+
+  // Allow per-panel interactive lin/log & smooth exploration even inside offline frozen reports!
+  const [panelOverrides, setPanelOverrides] = useState<Record<string, PanelConfig>>({});
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", view.theme || "dark");
@@ -90,10 +93,10 @@ export function ReportApp() {
               ))}
             </div>
             <button class={`btn ${view.logX ? "active" : ""}`} onClick={() => updateView({ logX: !view.logX })}>
-              {view.logX ? "X: Log" : "X: Linear"}
+              {view.logX ? "X: Log" : "X: Lin"}
             </button>
             <button class={`btn ${view.logY ? "active" : ""}`} onClick={() => updateView({ logY: !view.logY })}>
-              {view.logY ? "Y: Log" : "Y: Linear"}
+              {view.logY ? "Y: Log" : "Y: Lin"}
             </button>
             <label class="slider-wrap">
               Smooth
@@ -138,16 +141,26 @@ export function ReportApp() {
             );
           }
           if (blk.type === "panel") {
+            const p = panelOverrides[blk.panel.id] || blk.panel;
             return (
               <MetricChart
                 key={blk.id}
-                panel={blk.panel}
+                panel={p}
                 runs={visibleRuns}
                 allRuns={payload.runs}
+                availableMetrics={allMetrics}
                 scalars={payload.scalars}
                 alerts={payload.alerts || {}}
                 view={view}
-                readOnly
+                onUpdate={(updated) =>
+                  setPanelOverrides((prev) => ({ ...prev, [updated.id]: updated }))
+                }
+                onPatch={(patch) =>
+                  setPanelOverrides((prev) => ({
+                    ...prev,
+                    [blk.panel.id]: { ...(prev[blk.panel.id] || blk.panel), ...patch },
+                  }))
+                }
               />
             );
           }

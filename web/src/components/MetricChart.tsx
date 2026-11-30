@@ -10,32 +10,67 @@ import {
   evaluateMetricExpression,
   fmtValue,
   fmtX,
+  fmtXExact,
   inferUnitForMetric,
+  niceLogSplits,
   type XYPoint,
 } from "../lib/math";
 import type { AlertItem, DashboardViewConfig, PanelConfig, RunMeta, ScalarTuple, XMode } from "../lib/types";
 
-const syncKey = uPlot.sync("loglog-sync");
+const syncRegistry = new Map<string, uPlot.SyncPubSub>();
+function getSyncGroup(key: string): uPlot.SyncPubSub {
+  let g = syncRegistry.get(key);
+  if (!g) {
+    g = uPlot.sync(key);
+    syncRegistry.set(key, g);
+  }
+  return g;
+}
 
 interface ComputedSeries {
+  id: string;
   label: string;
+  subLabel?: string;
   color: string;
   dash?: number[];
   rawPts: XYPoint[];
   pts: XYPoint[];
+  minY: number | null;
+  maxY: number | null;
+  lastY: number | null;
   ghost?: boolean;
+}
+
+interface SampledPoint {
+  y: number;
+  py: number; // CSS px relative to .u-over top
+  exact: boolean;
+}
+
+interface HoverReadout {
+  xVal: number;
+  cursorLeft: number; // CSS px relative to .u-over left
+  bboxLeft: number; // CSS px of .u-over inside .uplot
+  bboxTop: number;
+  bboxWidth: number;
+  bboxHeight: number;
+  isPointerInside: boolean;
+  samples: Record<string, SampledPoint | null>;
+  rawSamples: Record<string, SampledPoint | null>;
 }
 
 interface MetricChartProps {
   panel: PanelConfig;
   runs: RunMeta[];
   allRuns: RunMeta[];
+  availableMetrics?: string[];
   scalars: Record<string, Record<string, ScalarTuple[]>>;
   alerts: Record<string, AlertItem[]>;
   view: DashboardViewConfig;
   readOnly?: boolean;
   onEdit?: (panel: PanelConfig) => void;
   onUpdate?: (panel: PanelConfig) => void;
+  onPatch?: (patch: Partial<PanelConfig>) => void;
   onDuplicate?: (panel: PanelConfig) => void;
   onDelete?: (panelId: string) => void;
   onMove?: (panelId: string, dir: -1 | 1) => void;
@@ -52,40 +87,178 @@ function downloadBlob(filename: string, blob: Blob) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function LineSwatch({ color, dash, width = 20 }: { color: string; dash?: number[]; width?: number }) {
+  return (
+    <span class="legend-swatch" aria-hidden="true">
+      <svg width={width} height="10" viewBox={`0 0 ${width} 10`}>
+        <line
+          x1="1"
+          y1="5"
+          x2={width - 1}
+          y2="5"
+          stroke={color}
+          stroke-width="2.6"
+          stroke-linecap="round"
+          stroke-dasharray={dash ? dash.join(",") : undefined}
+        />
+        {!dash && <circle cx={width / 2} cy="5" r="2.2" fill={color} />}
+      </svg>
+    </span>
+  );
+}
+
+function computeSeriesStats(pts: XYPoint[]): { minY: number | null; maxY: number | null; lastY: number | null } {
+  if (!pts.length) return { minY: null, maxY: null, lastY: null };
+  let mn = Infinity;
+  let mx = -Infinity;
+  for (const p of pts) {
+    if (p.y < mn) mn = p.y;
+    if (p.y > mx) mx = p.y;
+  }
+  return {
+    minY: Number.isFinite(mn) ? mn : null,
+    maxY: Number.isFinite(mx) ? mx : null,
+    lastY: pts[pts.length - 1].y,
+  };
+}
+
+function hexWithAlpha(color: string, alphaHex: string): string {
+  if (color.startsWith("#") && color.length === 7) return `${color}${alphaHex}`;
+  return color;
+}
+
+/**
+ * Sample the EXACT Y value & canvas CSS pixel Y where the vertical cursor line at
+ * `cursorLeft` (with data value `xAtCursor`) intersects the rendered curve `pts`.
+ *
+ * Guarantees the numeric readout ALWAYS matches the vertical crosshair's exact
+ * intersection with the drawn line segment on Linear-X, Log-X, Linear-Y, and Log-Y!
+ */
+function sampleCurveAtCursor(
+  u: uPlot,
+  pts: XYPoint[],
+  cursorLeft: number,
+  xAtCursor: number,
+  logX: boolean,
+  logY: boolean
+): SampledPoint | null {
+  const n = pts.length;
+  if (n === 0) return null;
+
+  // Endpoint tolerance (3px) so hovering right on the first/last dot hits cleanly
+  const first = pts[0];
+  const last = pts[n - 1];
+  if (xAtCursor <= first.x) {
+    if ((logX && first.x <= 0) || (logY && first.y <= 0)) return null;
+    const px = u.valToPos(first.x, "x");
+    if (Math.abs(cursorLeft - px) <= 3.5) {
+      const py = u.valToPos(first.y, "y");
+      return Number.isFinite(py) ? { y: first.y, py, exact: true } : null;
+    }
+    return null;
+  }
+  if (xAtCursor >= last.x) {
+    if ((logX && last.x <= 0) || (logY && last.y <= 0)) return null;
+    const px = u.valToPos(last.x, "x");
+    if (Math.abs(cursorLeft - px) <= 3.5) {
+      const py = u.valToPos(last.y, "y");
+      return Number.isFinite(py) ? { y: last.y, py, exact: true } : null;
+    }
+    return null;
+  }
+
+  // Binary search for bracketing segment pts[lo].x <= xAtCursor <= pts[hi].x
+  let lo = 0;
+  let hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid].x <= xAtCursor) lo = mid;
+    else hi = mid;
+  }
+  const p0 = pts[lo];
+  const p1 = pts[hi];
+
+  const px0 = u.valToPos(p0.x, "x");
+  const px1 = u.valToPos(p1.x, "x");
+  const py0 = u.valToPos(p0.y, "y");
+  const py1 = u.valToPos(p1.y, "y");
+  if (!Number.isFinite(px0) || !Number.isFinite(px1) || !Number.isFinite(py0) || !Number.isFinite(py1)) {
+    return null;
+  }
+
+  // If cursor is within 2.5px of an actual logged point, report that exact logged point
+  const d0 = Math.abs(cursorLeft - px0);
+  const d1 = Math.abs(cursorLeft - px1);
+  if (d0 <= 2.5 && d0 <= d1) {
+    return { y: p0.y, py: py0, exact: true };
+  }
+  if (d1 <= 2.5 && d1 < d0) {
+    return { y: p1.y, py: py1, exact: true };
+  }
+
+  // Exact pixel intersection along the straight canvas segment drawn between (px0, py0) and (px1, py1)
+  const dx = px1 - px0;
+  const t = Math.abs(dx) < 1e-9 ? 0 : Math.max(0, Math.min(1, (cursorLeft - px0) / dx));
+  const py = py0 + t * (py1 - py0);
+  const y = u.posToVal(py, "y");
+  if (!Number.isFinite(y)) return null;
+  return { y, py, exact: false };
+}
+
 export function MetricChart({
   panel,
   runs,
   allRuns,
+  availableMetrics = [],
   scalars,
   alerts,
   view,
   readOnly = false,
   onEdit,
   onUpdate,
+  onPatch,
   onDuplicate,
   onDelete,
   onMove,
 }: MetricChartProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
+  const expandedMetaRef = useRef<ComputedSeries[]>([]);
+  const pointerInsideRef = useRef(false);
+
   const [width, setWidth] = useState(640);
+  const [mutedSeries, setMutedSeries] = useState<Record<string, boolean>>({});
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [showStatsTable, setShowStatsTable] = useState(false);
+  const [hover, setHover] = useState<HoverReadout | null>(null);
+  const [isZoomed, setIsZoomed] = useState(false);
 
   const effectiveXMode: XMode =
     panel.xModeOverride && panel.xModeOverride !== "inherit" ? panel.xModeOverride : view.xMode;
-  const effectiveLogX =
-    panel.xScaleOverride && panel.xScaleOverride !== "inherit"
-      ? panel.xScaleOverride === "log"
-      : view.logX;
+  const effectiveXMetric: string | null =
+    panel.xModeOverride === "metric"
+      ? panel.xMetricOverride || view.xMetric
+      : panel.xModeOverride && panel.xModeOverride !== "inherit"
+        ? panel.xMetricOverride || view.xMetric
+        : view.xMetric;
+
+  const isXScaleOverridden = Boolean(panel.xScaleOverride && panel.xScaleOverride !== "inherit");
+  const effectiveLogX = isXScaleOverridden ? panel.xScaleOverride === "log" : view.logX;
+  const xScaleDiffersFromGlobal = effectiveLogX !== view.logX;
+
+  const isYScaleOverridden = panel.kind !== "delta" && panel.yScale !== "inherit";
   const effectiveLogY =
     panel.kind === "delta"
       ? false
       : panel.yScale === "inherit"
         ? view.logY
         : panel.yScale === "log";
-  const effectiveSmooth =
-    panel.smoothOverride !== undefined && panel.smoothOverride !== null
-      ? panel.smoothOverride
-      : view.smoothAlpha;
+  const yScaleDiffersFromGlobal = panel.kind !== "delta" && effectiveLogY !== view.logY;
+  const xAxisDiffersFromGlobal = Boolean(panel.xModeOverride && panel.xModeOverride !== "inherit");
+
+  const isSmoothOverridden = panel.smoothOverride !== undefined && panel.smoothOverride !== null;
+  const effectiveSmooth = isSmoothOverridden ? Number(panel.smoothOverride) : view.smoothAlpha;
+
   const effectiveUnit =
     panel.unit && panel.unit !== "auto"
       ? panel.unit
@@ -104,11 +277,10 @@ export function MetricChart({
 
   const displayName = (r: RunMeta) => view.runAliases[r.run_key] || r.name;
 
-  // Build plotted series list
+  // Build plotted series list with clear labels + min/max/last stats
   const { computedSeries, alertMarkers, baselineLabel } = useMemo(() => {
     const out: ComputedSeries[] = [];
-    const baseRun =
-      allRuns.find((r) => r.run_key === view.baselineRunKey) || runs[0] || null;
+    const baseRun = allRuns.find((r) => r.run_key === view.baselineRunKey) || runs[0] || null;
     const baseName = baseRun ? displayName(baseRun) : "";
 
     if (panel.kind === "delta") {
@@ -118,7 +290,7 @@ export function MetricChart({
           scalars[baseRun.run_key],
           metric,
           effectiveXMode,
-          view.xMetric,
+          effectiveXMetric,
           view.tokPerStep
         );
         for (const r of runs) {
@@ -129,17 +301,20 @@ export function MetricChart({
             scalars[r.run_key],
             metric,
             effectiveXMode,
-            view.xMetric,
+            effectiveXMetric,
             view.tokPerStep
           );
           const deltaRaw = computeMatchedDelta(rawRunPts, baseRaw);
           if (!deltaRaw.length) continue;
           const smoothed = applyEma(deltaRaw, effectiveSmooth);
           out.push({
+            id: `${r.run_key}::delta`,
             label: `${displayName(r)} − ${baseName}`,
+            subLabel: metric,
             color,
             rawPts: deltaRaw,
             pts: smoothed,
+            ...computeSeriesStats(smoothed),
           });
         }
       }
@@ -151,48 +326,62 @@ export function MetricChart({
           panel.expression,
           scalars[r.run_key],
           effectiveXMode,
-          view.xMetric,
+          effectiveXMetric,
           view.tokPerStep
         );
         if (!rawPts.length) continue;
         const smoothed = applyEma(rawPts, effectiveSmooth);
         out.push({
+          id: `${r.run_key}::expr`,
           label: displayName(r),
+          subLabel: panel.expression,
           color,
           rawPts,
           pts: smoothed,
+          ...computeSeriesStats(smoothed),
         });
       }
     } else {
-      // Standard single or multi-metric overlay
       const multiMetric = panel.metrics.length > 1;
+      const singleRunMultiMetric = runs.length === 1 && multiMetric;
+      const singleRunSingleMetric = runs.length === 1 && !multiMetric;
       const dashPatterns: (number[] | undefined)[] = [undefined, [6, 3], [2, 3], [8, 3, 2, 3]];
       for (let mIdx = 0; mIdx < panel.metrics.length; mIdx++) {
         const metric = panel.metrics[mIdx];
         for (const r of runs) {
           const idx = runIndexMap.get(r.run_key) ?? 0;
-          const color = getRunColor(r.run_key, idx, view.runColors);
+          const color = singleRunMultiMetric
+            ? getRunColor(`${r.run_key}::${metric}`, mIdx, {})
+            : getRunColor(r.run_key, idx, view.runColors);
           const rawPts = buildXYSeries(
             scalars[r.run_key],
             metric,
             effectiveXMode,
-            view.xMetric,
+            effectiveXMetric,
             view.tokPerStep
           );
           if (!rawPts.length) continue;
           const smoothed = applyEma(rawPts, effectiveSmooth);
           out.push({
-            label: multiMetric ? `${displayName(r)} · ${metric}` : displayName(r),
+            id: `${r.run_key}::${metric}`,
+            label: singleRunMultiMetric
+              ? metric
+              : singleRunSingleMetric
+                ? metric
+                : multiMetric
+                  ? `${displayName(r)} · ${metric}`
+                  : displayName(r),
+            subLabel: undefined,
             color,
-            dash: multiMetric ? dashPatterns[mIdx % dashPatterns.length] : undefined,
+            dash: multiMetric && !singleRunMultiMetric ? dashPatterns[mIdx % dashPatterns.length] : undefined,
             rawPts,
             pts: smoothed,
+            ...computeSeriesStats(smoothed),
           });
         }
       }
     }
 
-    // Collect alert markers mapped onto X coordinate
     const markers: { x: number; title: string; level: string; color: string }[] = [];
     for (const r of runs) {
       const rAlerts = alerts[r.run_key] || [];
@@ -200,10 +389,7 @@ export function MetricChart({
       const idx = runIndexMap.get(r.run_key) ?? 0;
       const color = getRunColor(r.run_key, idx, view.runColors);
       for (const a of rAlerts) {
-        const x =
-          effectiveXMode === "tokens" && view.tokPerStep
-            ? a.step * view.tokPerStep
-            : a.step;
+        const x = effectiveXMode === "tokens" && view.tokPerStep ? a.step * view.tokPerStep : a.step;
         markers.push({ x, title: `${displayName(r)}: ${a.title}`, level: a.level, color });
       }
     }
@@ -218,8 +404,8 @@ export function MetricChart({
     scalars,
     alerts,
     effectiveXMode,
+    effectiveXMetric,
     effectiveSmooth,
-    view.xMetric,
     view.tokPerStep,
     view.baselineRunKey,
     view.runAliases,
@@ -227,27 +413,40 @@ export function MetricChart({
     runIndexMap,
   ]);
 
-  // Align into uPlot columnar arrays `[xs, y1, y2, ...]`
+  // Align into uPlot columnar arrays AND keep log-filtered sorted XY arrays per series for exact cursor sampling
   const aligned = useMemo(() => {
     const includeGhost = effectiveSmooth > 0 && (panel.showRawGhost ?? view.showRawGhost);
     const expanded: ComputedSeries[] = [];
+    const filteredPtsById = new Map<string, XYPoint[]>();
+    const filteredRawById = new Map<string, XYPoint[]>();
+
+    const filterValid = (pts: XYPoint[]) =>
+      pts.filter(
+        (p) =>
+          Number.isFinite(p.x) &&
+          Number.isFinite(p.y) &&
+          (!effectiveLogX || p.x > 0) &&
+          (!effectiveLogY || p.y > 0)
+      );
+
     for (const s of computedSeries) {
-      if (includeGhost && s.rawPts.length > 1) {
-        expanded.push({ ...s, pts: s.rawPts, ghost: true, label: `${s.label} (raw)` });
+      if (mutedSeries[s.id]) continue;
+      const validPts = filterValid(s.pts);
+      const validRaw = filterValid(s.rawPts);
+      filteredPtsById.set(s.id, validPts);
+      filteredRawById.set(s.id, validRaw);
+      if (includeGhost && validRaw.length > 1) {
+        expanded.push({ ...s, id: `${s.id}::ghost`, pts: validRaw, ghost: true, label: `${s.label} (raw)` });
       }
-      expanded.push(s);
+      expanded.push({ ...s, pts: validPts });
     }
 
-    // Filter domain safely for log scales
     const xSet = new Set<number>();
     const seriesMaps: Map<number, number>[] = [];
 
     for (const s of expanded) {
       const mp = new Map<number, number>();
       for (const p of s.pts) {
-        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
-        if (effectiveLogX && p.x <= 0) continue;
-        if (effectiveLogY && p.y <= 0) continue;
         xSet.add(p.x);
         mp.set(p.x, p.y);
       }
@@ -256,58 +455,43 @@ export function MetricChart({
 
     const xs = Array.from(xSet).sort((a, b) => a - b);
     if (xs.length === 0) {
-      return { data: null as uPlot.AlignedData | null, expanded: [] as ComputedSeries[], yBounds: null as [number, number] | null };
+      return {
+        data: null as uPlot.AlignedData | null,
+        expanded: [] as ComputedSeries[],
+        filteredPtsById,
+        filteredRawById,
+        fullXRange: null as [number, number] | null,
+      };
     }
 
-    let minY = Infinity;
-    let maxY = -Infinity;
     const cols: (number | null)[][] = [xs];
     for (const mp of seriesMaps) {
       const col: (number | null)[] = new Array(xs.length);
       for (let i = 0; i < xs.length; i++) {
         const v = mp.get(xs[i]);
-        if (v !== undefined) {
-          col[i] = v;
-          if (v < minY) minY = v;
-          if (v > maxY) maxY = v;
-        } else {
-          col[i] = null;
-        }
+        col[i] = v !== undefined ? v : null;
       }
       cols.push(col);
-    }
-
-    if (!Number.isFinite(minY) || !Number.isFinite(maxY)) {
-      return { data: null as uPlot.AlignedData | null, expanded: [] as ComputedSeries[], yBounds: null as [number, number] | null };
-    }
-
-    let lo = panel.yMin !== undefined && panel.yMin !== null ? panel.yMin : minY;
-    let hi = panel.yMax !== undefined && panel.yMax !== null ? panel.yMax : maxY;
-    if (effectiveLogY) {
-      lo = Math.max(1e-9, lo * 0.96);
-      hi = Math.max(lo * 1.05, hi * 1.04);
-    } else {
-      const span = hi - lo;
-      const pad = span > 0 ? span * 0.08 : Math.max(0.05, Math.abs(lo) * 0.1);
-      if (panel.yMin === undefined || panel.yMin === null) lo -= pad;
-      if (panel.yMax === undefined || panel.yMax === null) hi += pad;
     }
 
     return {
       data: cols as uPlot.AlignedData,
       expanded,
-      yBounds: [lo, hi] as [number, number],
+      filteredPtsById,
+      filteredRawById,
+      fullXRange: [xs[0], xs[xs.length - 1]] as [number, number],
     };
   }, [
     computedSeries,
+    mutedSeries,
     effectiveLogX,
     effectiveLogY,
     effectiveSmooth,
     panel.showRawGhost,
-    panel.yMin,
-    panel.yMax,
     view.showRawGhost,
   ]);
+
+  expandedMetaRef.current = aligned.expanded;
 
   // Responsive ResizeObserver
   useEffect(() => {
@@ -331,29 +515,30 @@ export function MetricChart({
       plotRef.current.destroy();
       plotRef.current = null;
     }
-    if (!aligned.data || !aligned.expanded.length || !aligned.yBounds) return;
+    setIsZoomed(false);
+    setHover(null);
+    if (!aligned.data || !aligned.expanded.length) return;
 
     const cs = getComputedStyle(document.documentElement);
     const mutedColor = cs.getPropertyValue("--muted").trim() || "#8b949e";
-    const gridColor = cs.getPropertyValue("--grid-stroke").trim() || "rgba(48,54,61,0.72)";
+    const gridColor = cs.getPropertyValue("--grid-stroke").trim() || "rgba(48,54,61,0.65)";
     const borderColor = cs.getPropertyValue("--border").trim() || "#30363d";
-    const [yLo, yHi] = aligned.yBounds;
+
+    // Sync by EXACT DATA X-VALUE across all panels sharing the same X-axis domain!
+    const syncGroup = getSyncGroup(
+      `loglog-x:${effectiveXMode}:${effectiveXMode === "metric" ? effectiveXMetric || "" : ""}`
+    );
 
     const uSeries: uPlot.Series[] = [
-      {
-        label: effectiveXMode === "tokens" ? "Tokens" : effectiveXMode === "wall" ? "Hours" : effectiveXMode === "metric" && view.xMetric ? view.xMetric : "Step",
-        value: (_u, v) => (v == null ? "—" : fmtX(v, effectiveXMode, view.xMetric)),
-      },
+      {},
       ...aligned.expanded.map((s) => ({
         label: s.label,
-        stroke: s.ghost ? `${s.color}38` : s.color,
+        stroke: s.ghost ? hexWithAlpha(s.color, "36") : s.color,
         width: s.ghost ? 1 : 2.1,
         dash: s.dash,
         spanGaps: true,
         show: true,
         points: { show: !s.ghost && aligned.data![0].length <= 45, size: 5, fill: s.color },
-        value: (_u: uPlot, v: number | null) =>
-          s.ghost ? "" : fmtValue(v, effectiveUnit, false),
       })),
     ];
 
@@ -361,13 +546,16 @@ export function MetricChart({
       width: Math.max(260, width),
       height: panel.height || 260,
       cursor: {
-        sync: { key: syncKey.key, setSeries: true },
+        // Hide uPlot's snapped hollow cursor points; we draw exact intersection dots on the vertical line!
+        points: { show: false },
+        sync: {
+          key: syncGroup.key,
+          setSeries: false,
+          scales: ["x", null],
+        },
         drag: { x: true, y: false, uni: 50 },
       },
-      legend: {
-        show: true,
-        live: true,
-      },
+      legend: { show: false },
       scales: {
         x: {
           time: false,
@@ -376,7 +564,7 @@ export function MetricChart({
             if (!Number.isFinite(dataMin) || !Number.isFinite(dataMax)) return [1, 10];
             if (effectiveLogX) {
               const lo = Math.max(1e-9, dataMin);
-              const hi = Math.max(lo * 1.1, dataMax * 1.04);
+              const hi = Math.max(lo * 1.1, dataMax * 1.03);
               return [lo, hi];
             }
             const span = dataMax - dataMin;
@@ -385,7 +573,21 @@ export function MetricChart({
         },
         y: {
           distr: effectiveLogY ? 3 : 1,
-          range: () => [yLo, yHi],
+          range: (_u, dataMin, dataMax) => {
+            let lo = panel.yMin !== undefined && panel.yMin !== null ? panel.yMin : dataMin;
+            let hi = panel.yMax !== undefined && panel.yMax !== null ? panel.yMax : dataMax;
+            if (!Number.isFinite(lo) || !Number.isFinite(hi)) return effectiveLogY ? [0.1, 10] : [0, 1];
+            if (effectiveLogY) {
+              lo = Math.max(1e-9, lo * 0.92);
+              hi = Math.max(lo * 1.1, hi * 1.08);
+              return [lo, hi];
+            }
+            const span = hi - lo;
+            const pad = span > 0 ? span * 0.08 : Math.max(0.02, Math.abs(lo) * 0.1 || 0.5);
+            if (panel.yMin === undefined || panel.yMin === null) lo -= pad;
+            if (panel.yMax === undefined || panel.yMax === null) hi += pad;
+            return [lo, hi];
+          },
         },
       },
       axes: [
@@ -394,25 +596,87 @@ export function MetricChart({
           font: "11px ui-monospace, SFMono-Regular, Menlo, monospace",
           grid: { stroke: gridColor, width: 1, dash: [2, 3] },
           ticks: { stroke: borderColor, width: 1, size: 4 },
-          values: (_u, splits) => splits.map((v) => fmtX(v, effectiveXMode, view.xMetric)),
+          splits: effectiveLogX ? (_u, _axisIdx, min, max) => niceLogSplits(min, max, 7) : undefined,
+          values: (_u, splits) => splits.map((v) => fmtX(v, effectiveXMode, effectiveXMetric)),
         },
         {
           stroke: mutedColor,
-          size: 62,
+          size: 66,
           font: "11px ui-monospace, SFMono-Regular, Menlo, monospace",
           grid: { stroke: gridColor, width: 1, dash: [2, 3] },
           ticks: { stroke: borderColor, width: 1, size: 4 },
-          values: (_u, splits) => splits.map((v) => fmtValue(v, effectiveUnit, true)),
+          splits: effectiveLogY ? (_u, _axisIdx, min, max) => niceLogSplits(min, max, 6) : undefined,
+          values: (u, splits) => {
+            const minS = u.scales.y.min ?? 0;
+            const maxS = u.scales.y.max ?? 1;
+            const span = Math.abs(maxS - minS);
+            return splits.map((v) => fmtValue(v, effectiveUnit, true, span));
+          },
         },
       ],
       series: uSeries,
       hooks: {
+        setCursor: [
+          (u) => {
+            const left = u.cursor.left;
+            const dpr = devicePixelRatio || 1;
+            const bboxLeft = u.bbox.left / dpr;
+            const bboxTop = u.bbox.top / dpr;
+            const bboxWidth = u.bbox.width / dpr;
+            const bboxHeight = u.bbox.height / dpr;
+
+            if (left == null || left < 0 || left > bboxWidth || bboxWidth <= 0) {
+              setHover(null);
+              return;
+            }
+
+            const xAtCursor = u.posToVal(left, "x");
+            if (!Number.isFinite(xAtCursor)) {
+              setHover(null);
+              return;
+            }
+
+            const samples: Record<string, SampledPoint | null> = {};
+            const rawSamples: Record<string, SampledPoint | null> = {};
+            for (const [id, pts] of aligned.filteredPtsById.entries()) {
+              samples[id] = sampleCurveAtCursor(u, pts, left, xAtCursor, effectiveLogX, effectiveLogY);
+            }
+            if (effectiveSmooth > 0) {
+              for (const [id, rpts] of aligned.filteredRawById.entries()) {
+                rawSamples[id] = sampleCurveAtCursor(u, rpts, left, xAtCursor, effectiveLogX, effectiveLogY);
+              }
+            }
+
+            setHover({
+              xVal: xAtCursor,
+              cursorLeft: left,
+              bboxLeft,
+              bboxTop,
+              bboxWidth,
+              bboxHeight,
+              isPointerInside: pointerInsideRef.current,
+              samples,
+              rawSamples,
+            });
+          },
+        ],
+        setScale: [
+          (u, key) => {
+            if (key === "x" && aligned.fullXRange) {
+              const [fMin, fMax] = aligned.fullXRange;
+              const curMin = u.scales.x.min ?? fMin;
+              const curMax = u.scales.x.max ?? fMax;
+              const fullSpan = Math.max(1e-9, fMax - fMin);
+              const curSpan = Math.max(0, curMax - curMin);
+              setIsZoomed(curSpan < fullSpan * 0.96);
+            }
+          },
+        ],
         draw: [
           (u) => {
             const ctx = u.ctx;
             const { left, top, width: bw, height: bh } = u.bbox;
             ctx.save();
-            // Dashed zero reference line
             if (showZeroLine && !effectiveLogY) {
               const y0 = u.valToPos(0, "y", true);
               if (y0 >= top && y0 <= top + bh) {
@@ -425,7 +689,6 @@ export function MetricChart({
                 ctx.stroke();
               }
             }
-            // Alert vertical event markers
             if (alertMarkers.length) {
               ctx.setLineDash([3 * devicePixelRatio, 3 * devicePixelRatio]);
               ctx.font = `${10 * devicePixelRatio}px ui-monospace, monospace`;
@@ -459,26 +722,61 @@ export function MetricChart({
     aligned,
     width,
     panel.height,
+    panel.yMin,
+    panel.yMax,
     effectiveXMode,
+    effectiveXMetric,
     effectiveLogX,
     effectiveLogY,
+    effectiveSmooth,
     effectiveUnit,
     showZeroLine,
     alertMarkers,
-    view.xMetric,
     view.theme,
   ]);
+
+  // Live hover-highlight of a curve when hovering its legend pill (instant redraw, preserves zoom!)
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (!plot) return;
+    const metas = expandedMetaRef.current;
+    for (let i = 0; i < metas.length; i++) {
+      const m = metas[i];
+      const uSer = plot.series[i + 1];
+      if (!uSer) continue;
+      const baseId = m.ghost ? m.id.replace(/::ghost$/, "") : m.id;
+      const isMatch = highlightedId !== null && baseId === highlightedId;
+      const isDimmed = highlightedId !== null && !isMatch;
+      const color = m.ghost
+        ? hexWithAlpha(m.color, isDimmed ? "14" : "36")
+        : isDimmed
+          ? hexWithAlpha(m.color, "2e")
+          : m.color;
+      const strokeW = m.ghost ? 1 : isMatch ? 3.2 : 2.1;
+      uSer.stroke = () => color;
+      uSer.width = strokeW;
+    }
+    plot.redraw(false);
+  }, [highlightedId, aligned]);
+
+  const resetZoom = () => {
+    const plot = plotRef.current;
+    if (!plot || !aligned.fullXRange) return;
+    const [fMin, fMax] = aligned.fullXRange;
+    const lo = effectiveLogX ? Math.max(1e-9, fMin) : fMin;
+    const hi = effectiveLogX ? Math.max(lo * 1.1, fMax * 1.03) : fMax + (fMax - fMin) * 0.02;
+    plot.setScale("x", { min: lo, max: hi });
+    setIsZoomed(false);
+  };
 
   const xAxisTitle =
     effectiveXMode === "tokens"
       ? "Tokens"
       : effectiveXMode === "wall"
         ? "Elapsed Hours"
-        : effectiveXMode === "metric" && view.xMetric
-          ? view.xMetric
+        : effectiveXMode === "metric" && effectiveXMetric
+          ? effectiveXMetric
           : "Step";
-
-  const scaleBadge = `${effectiveLogX ? "Log-X" : "Lin-X"} · ${effectiveLogY ? "Log-Y" : "Lin-Y"}`;
 
   const exportPng = () => {
     const plot = plotRef.current;
@@ -495,7 +793,11 @@ export function MetricChart({
     ctx.fillRect(0, 0, out.width, out.height);
     ctx.fillStyle = cs.getPropertyValue("--fg").trim() || "#e6edf3";
     ctx.font = `600 ${14 * devicePixelRatio}px -apple-system, BlinkMacSystemFont, sans-serif`;
-    ctx.fillText(`${panel.title} (${scaleBadge})`, pad, 24 * devicePixelRatio);
+    ctx.fillText(
+      `${panel.title} (${xAxisTitle} ${effectiveLogX ? "Log" : "Lin"} / Y ${effectiveLogY ? "Log" : "Lin"})`,
+      pad,
+      24 * devicePixelRatio
+    );
     ctx.drawImage(srcCanvas, pad, headerH);
     out.toBlob((blob) => {
       if (blob) downloadBlob(`${panel.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.png`, blob);
@@ -505,16 +807,16 @@ export function MetricChart({
   const exportSvg = () => {
     const svg = buildPublicationSvg({
       title: panel.title,
-      subtitle: panel.subtitle || scaleBadge,
+      subtitle: panel.subtitle || `${xAxisTitle} (${effectiveLogX ? "log" : "linear"})`,
       xLabel: `${xAxisTitle}${effectiveLogX ? " (log scale)" : ""}`,
       yLabel: panel.kind === "delta" ? `Δ ${panel.metrics[0] || ""}` : panel.metrics.join(", ") || panel.expression || "",
       xMode: effectiveXMode,
-      xMetric: view.xMetric,
+      xMetric: effectiveXMetric,
       logX: effectiveLogX,
       logY: effectiveLogY,
       unit: effectiveUnit,
       zeroLine: showZeroLine,
-      series: computedSeries.map((s) => ({ label: s.label, color: s.color, pts: s.pts })),
+      series: computedSeries.filter((s) => !mutedSeries[s.id]).map((s) => ({ label: s.label, color: s.color, pts: s.pts })),
     });
     downloadBlob(
       `${panel.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.svg`,
@@ -522,19 +824,80 @@ export function MetricChart({
     );
   };
 
-  const cycleWidth = () => {
-    if (!onUpdate) return;
-    const next: 4 | 6 | 12 = panel.colSpan === 12 ? 6 : panel.colSpan === 6 ? 4 : 12;
-    onUpdate({ ...panel, colSpan: next });
+  const applyPatch = (patch: Partial<PanelConfig>) => {
+    if (onPatch) onPatch(patch);
+    else if (onUpdate) onUpdate({ ...panel, ...patch });
   };
+
+  const togglePanelLogX = () => applyPatch({ xScaleOverride: effectiveLogX ? "linear" : "log" });
+  const togglePanelLogY = () => {
+    if (panel.kind === "delta") return;
+    applyPatch({ yScale: effectiveLogY ? "linear" : "log" });
+  };
+
+  const handleQuickXAxisChange = (val: string) => {
+    if (val === "__inherit__") {
+      applyPatch({ xModeOverride: "inherit", xMetricOverride: null });
+    } else if (val === "__step__" || val === "__tokens__" || val === "__wall__") {
+      applyPatch({ xModeOverride: val.slice(2, -2) as XMode, xMetricOverride: null });
+    } else {
+      applyPatch({ xModeOverride: "metric", xMetricOverride: val });
+    }
+  };
+
+  const currentXSelectVal =
+    !panel.xModeOverride || panel.xModeOverride === "inherit"
+      ? "__inherit__"
+      : panel.xModeOverride === "metric"
+        ? panel.xMetricOverride || "__inherit__"
+        : `__${panel.xModeOverride}__`;
+
+  const cycleWidth = () => {
+    const next: 4 | 6 | 12 = panel.colSpan === 12 ? 6 : panel.colSpan === 6 ? 4 : 12;
+    applyPatch({ colSpan: next });
+  };
+
+  const toggleMute = (id: string, solo: boolean) => {
+    if (solo && computedSeries.length > 1) {
+      const currentlySolo = computedSeries.every((s) => (s.id === id ? !mutedSeries[s.id] : Boolean(mutedSeries[s.id])));
+      if (currentlySolo) {
+        setMutedSeries({});
+      } else {
+        const next: Record<string, boolean> = {};
+        for (const s of computedSeries) next[s.id] = s.id !== id;
+        setMutedSeries(next);
+      }
+      return;
+    }
+    setMutedSeries((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const anyMuted = computedSeries.some((s) => mutedSeries[s.id]);
+  const visiblePrimarySeries = computedSeries.filter((s) => !mutedSeries[s.id]);
+
+  const formatSample = (sample: SampledPoint | null | undefined, fallback: number | null): string => {
+    if (hover) {
+      if (!sample) return "—";
+      return `${sample.exact ? "" : "~"}${fmtValue(sample.y, effectiveUnit, false)}`;
+    }
+    return fmtValue(fallback, effectiveUnit, false);
+  };
+
+  // Floating tooltip horizontal position relative to .uplot-wrap
+  const tooltipLeft =
+    hover && hover.isPointerInside
+      ? hover.bboxLeft + hover.cursorLeft + 250 > width
+        ? Math.max(8, hover.bboxLeft + hover.cursorLeft - 235)
+        : hover.bboxLeft + hover.cursorLeft + 14
+      : 0;
 
   return (
     <div class={`panel col-${panel.colSpan}`}>
+      {/* Row 1: Title + Structural Actions */}
       <div class="panel-head">
         <div class="panel-title-wrap">
           <div class="panel-title">
             <span>{panel.title}</span>
-            <span class="badge">{scaleBadge}</span>
             {panel.kind === "delta" && baselineLabel && (
               <span class="badge pin">vs {baselineLabel}</span>
             )}
@@ -546,35 +909,304 @@ export function MetricChart({
         </div>
 
         <div class="panel-tools">
-          <button class="btn icon" title="Export PNG" onClick={exportPng}>PNG</button>
-          <button class="btn icon" title="Export publication SVG" onClick={exportSvg}>SVG</button>
+          {isZoomed && (
+            <button class="btn xs primary" onClick={resetZoom} title="Reset zoom (or double-click chart)">
+              Reset Zoom
+            </button>
+          )}
+          <button class="btn xs" title="Export PNG" onClick={exportPng}>PNG</button>
+          <button class="btn xs" title="Export publication vector SVG" onClick={exportSvg}>SVG</button>
           {!readOnly && (
             <>
-              <button class="btn icon" title="Cycle width (12 / 6 / 4 cols)" onClick={cycleWidth}>
+              <button class="btn xs" title="Cycle panel width (Full / ½ / ⅓)" onClick={cycleWidth}>
                 {panel.colSpan === 12 ? "Full" : panel.colSpan === 6 ? "½" : "⅓"}
               </button>
               {onMove && (
                 <>
-                  <button class="btn icon" title="Move earlier" onClick={() => onMove(panel.id, -1)}>←</button>
-                  <button class="btn icon" title="Move later" onClick={() => onMove(panel.id, 1)}>→</button>
+                  <button class="btn xs" title="Move earlier" onClick={() => onMove(panel.id, -1)}>←</button>
+                  <button class="btn xs" title="Move later" onClick={() => onMove(panel.id, 1)}>→</button>
                 </>
               )}
-              {onEdit && <button class="btn icon" title="Customize panel" onClick={() => onEdit(panel)}>Edit</button>}
-              {onDuplicate && <button class="btn icon" title="Duplicate panel" onClick={() => onDuplicate(panel)}>Dup</button>}
-              {onDelete && <button class="btn icon danger" title="Remove panel" onClick={() => onDelete(panel.id)}>×</button>}
+              {onEdit && (
+                <button class="btn xs" title="Edit Y-axis metrics, X-axis, limits & style" onClick={() => onEdit(panel)}>
+                  Edit Axes
+                </button>
+              )}
+              {onDuplicate && <button class="btn xs" title="Duplicate panel" onClick={() => onDuplicate(panel)}>Dup</button>}
+              {onDelete && <button class="btn xs danger" title="Remove panel" onClick={() => onDelete(panel.id)}>×</button>}
             </>
           )}
         </div>
       </div>
 
+      {/* Row 2: Direct Per-Panel X-Axis, X Lin/Log, Y Lin/Log, and Smooth Controls */}
+      {!readOnly && (onPatch || onUpdate) && (
+        <div class="panel-controls-bar">
+          <div class="panel-axis-controls">
+            <select
+              class="select xs"
+              title="X-Axis source for this panel"
+              value={currentXSelectVal}
+              onChange={(e) => handleQuickXAxisChange((e.target as HTMLSelectElement).value)}
+              style={{ maxWidth: "170px" }}
+            >
+              <option value="__inherit__">X: Global ({view.xMode === "metric" && view.xMetric ? view.xMetric : view.xMode})</option>
+              <option value="__step__">X: Step</option>
+              <option value="__tokens__">X: Tokens</option>
+              <option value="__wall__">X: Wall Hours</option>
+              {availableMetrics.length > 0 && (
+                <optgroup label="Plot vs Metric">
+                  {availableMetrics.map((m) => (
+                    <option key={m} value={m}>X: {m}</option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+
+            <button
+              class={`btn xs ${xScaleDiffersFromGlobal ? "overridden" : ""}`}
+              title="Toggle this panel's X-axis between Linear and Log-10"
+              onClick={togglePanelLogX}
+            >
+              {effectiveLogX ? "X: Log" : "X: Lin"}
+            </button>
+
+            <button
+              class={`btn xs ${yScaleDiffersFromGlobal ? "overridden" : ""}`}
+              disabled={panel.kind === "delta"}
+              title={
+                panel.kind === "delta"
+                  ? "Delta panels contain negative values and use Linear Y"
+                  : "Toggle this panel's Y-axis between Linear and Log-10"
+              }
+              onClick={togglePanelLogY}
+            >
+              {effectiveLogY ? "Y: Log" : "Y: Lin"}
+            </button>
+
+            {(xScaleDiffersFromGlobal || yScaleDiffersFromGlobal || xAxisDiffersFromGlobal) && (
+              <button
+                class="btn xs"
+                title="Reset this panel's X/Y axes to inherit Global defaults"
+                onClick={() =>
+                  applyPatch({
+                    xModeOverride: "inherit",
+                    xMetricOverride: null,
+                    xScaleOverride: "inherit",
+                    yScale: "inherit",
+                  })
+                }
+              >
+                ↺ Axes
+              </button>
+            )}
+          </div>
+
+          <div class="panel-axis-controls">
+            <label
+              class={`slider-wrap ${isSmoothOverridden ? "overridden" : ""}`}
+              style={{ padding: "1px 7px", fontSize: "10.5px" }}
+              title={
+                isSmoothOverridden
+                  ? "Per-panel EMA smoothing override (click ↺ to inherit Global)"
+                  : "Drag to set EMA smoothing for THIS panel only"
+              }
+            >
+              <span>Smooth</span>
+              <input
+                type="range"
+                min="0"
+                max="0.95"
+                step="0.05"
+                value={effectiveSmooth}
+                onInput={(e) =>
+                  applyPatch({ smoothOverride: parseFloat((e.target as HTMLInputElement).value) })
+                }
+              />
+              <span>{effectiveSmooth.toFixed(2)}</span>
+            </label>
+            {isSmoothOverridden && (
+              <button
+                class="btn xs"
+                title="Reset smoothing to inherit Global slider"
+                onClick={() => applyPatch({ smoothOverride: null })}
+              >
+                ↺
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Row 3: Clear Top-Docked Legend (Exact Crosshair Values When Hovering Any Synced Chart, Latest When Idle) */}
+      {computedSeries.length > 0 && (
+        <div class="legend-bar">
+          <div class="legend-top">
+            {!showStatsTable ? (
+              <div class="legend-pills">
+                {computedSeries.map((s) => {
+                  const isMuted = Boolean(mutedSeries[s.id]);
+                  const isHi = highlightedId === s.id;
+                  const sample = hover ? hover.samples[s.id] : undefined;
+                  return (
+                    <div
+                      key={s.id}
+                      class={`legend-pill ${isMuted ? "muted" : ""} ${isHi ? "highlighted" : ""}`}
+                      title="Hover to highlight curve · Click to hide/show · Shift+Click or Double-Click to solo"
+                      onMouseEnter={() => !isMuted && setHighlightedId(s.id)}
+                      onMouseLeave={() => setHighlightedId((cur) => (cur === s.id ? null : cur))}
+                      onClick={(e) => toggleMute(s.id, e.shiftKey)}
+                      onDblClick={() => toggleMute(s.id, true)}
+                    >
+                      <LineSwatch color={s.color} dash={s.dash} />
+                      <span class="legend-name">{s.label}</span>
+                      {s.subLabel && <span class="legend-metric-tag">({s.subLabel})</span>}
+                      <span class="legend-val">
+                        {isMuted ? "hidden" : formatSample(sample, s.lastY)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <span class="panel-sub">Click row to toggle · Double-click to solo · Hover to isolate curve</span>
+            )}
+
+            <div class="legend-meta-actions">
+              {hover && (
+                <span class="legend-x-readout">
+                  {xAxisTitle}: {fmtXExact(hover.xVal, effectiveXMode, effectiveXMetric)}
+                </span>
+              )}
+              {anyMuted && (
+                <button class="btn xs" onClick={() => setMutedSeries({})} title="Show all hidden curves">
+                  Show All
+                </button>
+              )}
+              <button
+                class={`btn xs ${showStatsTable ? "active" : ""}`}
+                title="Toggle detailed legend table (Value / Min / Max)"
+                onClick={() => setShowStatsTable(!showStatsTable)}
+              >
+                {showStatsTable ? "Pills" : "Stats"}
+              </button>
+            </div>
+          </div>
+
+          {showStatsTable && (
+            <div class="legend-table-wrap">
+              <table class="legend-table">
+                <thead>
+                  <tr>
+                    <th>Curve</th>
+                    <th class="num">{hover ? `@ ${fmtXExact(hover.xVal, effectiveXMode, effectiveXMetric)}` : "Latest"}</th>
+                    <th class="num">Min</th>
+                    <th class="num">Max</th>
+                    <th class="num">Pts</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {computedSeries.map((s) => {
+                    const isMuted = Boolean(mutedSeries[s.id]);
+                    const sample = hover ? hover.samples[s.id] : undefined;
+                    return (
+                      <tr
+                        key={s.id}
+                        class={isMuted ? "muted" : ""}
+                        onMouseEnter={() => !isMuted && setHighlightedId(s.id)}
+                        onMouseLeave={() => setHighlightedId((cur) => (cur === s.id ? null : cur))}
+                        onClick={(e) => toggleMute(s.id, e.shiftKey)}
+                        onDblClick={() => toggleMute(s.id, true)}
+                      >
+                        <td>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "7px" }}>
+                            <LineSwatch color={s.color} dash={s.dash} />
+                            <b>{s.label}</b>
+                            {s.subLabel && <span class="legend-metric-tag">({s.subLabel})</span>}
+                          </span>
+                        </td>
+                        <td class="num"><b>{isMuted ? "—" : formatSample(sample, s.lastY)}</b></td>
+                        <td class="num">{fmtValue(s.minY, effectiveUnit, false)}</td>
+                        <td class="num">{fmtValue(s.maxY, effectiveUnit, false)}</td>
+                        <td class="num">{s.pts.length.toLocaleString()}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Plot Canvas + Exact Vertical-Line Intersection Dots + Floating Crosshair Tooltip */}
       {!aligned.data ? (
         <div class="chart-empty" style={{ height: `${panel.height || 260}px` }}>
           {panel.kind === "delta" && runs.length < 2
-            ? "Pin a baseline and select at least 2 runs to view Matched-X Δ"
-            : "No matching data points for current axis/filter"}
+            ? "Pin a baseline and include at least 2 runs to plot Matched-X Δ"
+            : effectiveLogY || effectiveLogX
+              ? "No strictly positive (> 0) data points for Log scale — switch X or Y to Lin above"
+              : "No matching data points for current axis/filter"}
         </div>
       ) : (
-        <div class="uplot-wrap" ref={hostRef} />
+        <div
+          class="uplot-wrap"
+          onMouseEnter={() => {
+            pointerInsideRef.current = true;
+          }}
+          onMouseLeave={() => {
+            pointerInsideRef.current = false;
+            setHover(null);
+          }}
+        >
+          <div ref={hostRef} />
+
+          {/* Exact intersection dots right on the vertical crosshair line (across ALL synced panels!) */}
+          {hover &&
+            visiblePrimarySeries.map((s) => {
+              const sample = hover.samples[s.id];
+              if (!sample || sample.py < 0 || sample.py > hover.bboxHeight) return null;
+              return (
+                <div
+                  key={`dot-${s.id}`}
+                  class="chart-intersect-dot"
+                  style={{
+                    left: `${hover.bboxLeft + hover.cursorLeft}px`,
+                    top: `${hover.bboxTop + sample.py}px`,
+                    background: s.color,
+                  }}
+                />
+              );
+            })}
+
+          {/* Floating Crosshair Tooltip on the actively hovered panel */}
+          {hover && hover.isPointerInside && visiblePrimarySeries.length > 0 && (
+            <div class="chart-tooltip" style={{ left: `${tooltipLeft}px` }}>
+              <div class="chart-tooltip-head">
+                <span>{xAxisTitle}: {fmtXExact(hover.xVal, effectiveXMode, effectiveXMetric)}</span>
+                {effectiveSmooth > 0 && <span>EMA {effectiveSmooth.toFixed(2)}</span>}
+              </div>
+              {visiblePrimarySeries.map((s) => {
+                const sample = hover.samples[s.id];
+                const rawSample = hover.rawSamples[s.id];
+                return (
+                  <div key={s.id} class="chart-tooltip-row">
+                    <span class="chart-tooltip-label">
+                      <LineSwatch color={s.color} dash={s.dash} width={16} />
+                      <span>{s.label}</span>
+                    </span>
+                    <span class="chart-tooltip-val">
+                      {sample ? `${sample.exact ? "" : "~"}${fmtValue(sample.y, effectiveUnit, false)}` : "—"}
+                      {effectiveSmooth > 0 && rawSample && (
+                        <span class="chart-tooltip-raw">(raw {fmtValue(rawSample.y, effectiveUnit, false)})</span>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

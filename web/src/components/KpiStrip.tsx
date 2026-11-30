@@ -31,6 +31,9 @@ export function KpiStrip({
 
   if (!runs.length) return null;
 
+  const isSingleRun = runs.length === 1;
+  const canCompare = allRuns.length >= 2;
+
   const formatSlotValue = (run: RunMeta, slot: KpiSlot): string => {
     const s = run.summary || {};
     if (slot.metric === "$step") {
@@ -54,16 +57,15 @@ export function KpiStrip({
   };
 
   return (
-    <div class={`cards ${view.compactKpis ? "compact" : ""}`}>
+    <div class={`cards ${isSingleRun ? "single-run" : view.compactKpis ? "compact" : ""}`}>
       {runs.map((run) => {
         const idx = Math.max(0, allRuns.findIndex((r) => r.run_key === run.run_key));
         const color = getRunColor(run.run_key, idx, view.runColors);
-        const isPinned = view.baselineRunKey === run.run_key;
+        const isPinned = canCompare && view.baselineRunKey === run.run_key;
         const isHidden = view.hiddenRuns.includes(run.run_key);
         const label = view.runAliases[run.run_key] || run.name;
         const s = run.summary || {};
 
-        // Compute progress percentage & token readout if present
         let pct: number | null = null;
         if (typeof s["progress/pct_complete"] === "number") {
           pct = s["progress/pct_complete"] <= 1 ? s["progress/pct_complete"] * 100 : s["progress/pct_complete"];
@@ -89,7 +91,7 @@ export function KpiStrip({
             <div class="stat-head">
               <div class="stat-name-wrap">
                 {!readOnly && onChangeColor ? (
-                  <label title="Change run color" style={{ display: "inline-flex", cursor: "pointer" }}>
+                  <label title="Change run color" style={{ display: "inline-flex", cursor: "pointer", position: "relative" }}>
                     <span class="color-swatch" style={{ background: color }} />
                     <input
                       type="color"
@@ -140,17 +142,25 @@ export function KpiStrip({
                   {run.source === "tfevents" ? "tb" : "ll"}
                   {run.status === "running" ? " · live" : ""}
                 </span>
+
+                {(pct !== null || tokStr) && isSingleRun && (
+                  <span class="panel-sub" style={{ marginLeft: "4px" }}>
+                    {[pct !== null ? `${pct.toFixed(1)}%` : "", tokStr].filter(Boolean).join(" · ")}
+                  </span>
+                )}
               </div>
 
               <div class="stat-actions">
-                <button
-                  class={`btn sm ${isPinned ? "active" : ""}`}
-                  title="Pin as Δ baseline"
-                  onClick={() => onPinBaseline(run.run_key)}
-                >
-                  {isPinned ? "★ Δ Base" : "☆ Pin Δ"}
-                </button>
-                {!readOnly && onToggleHidden && (
+                {canCompare && (
+                  <button
+                    class={`btn sm ${isPinned ? "active" : ""}`}
+                    title="Pin as Δ baseline"
+                    onClick={() => onPinBaseline(run.run_key)}
+                  >
+                    {isPinned ? "★ Δ Base" : "☆ Pin Δ"}
+                  </button>
+                )}
+                {!readOnly && onToggleHidden && canCompare && (
                   <button
                     class="btn sm"
                     title={isHidden ? "Show run on charts" : "Hide run from charts"}
@@ -165,20 +175,20 @@ export function KpiStrip({
                     title="Inspect code diff, env & artifacts"
                     onClick={() => onInspectRun(run.run_key)}
                   >
-                    Info
+                    Inspect
                   </button>
                 )}
               </div>
             </div>
 
-            {(pct !== null || tokStr) && (
+            {!isSingleRun && (pct !== null || tokStr) && (
               <div class="panel-sub" style={{ marginBottom: "6px", display: "flex", justifyContent: "space-between" }}>
                 <span>{pct !== null ? `${pct.toFixed(1)}% complete` : run.project}</span>
                 <span>{tokStr}</span>
               </div>
             )}
 
-            <div class="stat-grid">
+            <div class={`stat-grid ${isSingleRun ? "ribbon" : ""}`}>
               {view.kpiSlots.slice(0, view.compactKpis ? 3 : 6).map((slot) => (
                 <div key={slot.id}>
                   <span class="stat-label">{slot.label}</span>

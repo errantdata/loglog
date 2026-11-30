@@ -61,6 +61,7 @@ export interface PanelConfig {
   height: number;
   yScale: YScaleMode;
   xModeOverride?: XMode | "inherit";
+  xMetricOverride?: string | null;
   xScaleOverride?: "inherit" | "linear" | "log";
   yMin?: number | null;
   yMax?: number | null;

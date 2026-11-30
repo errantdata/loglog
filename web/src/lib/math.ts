@@ -407,6 +407,19 @@ export function fmtX(val: number, xMode: XMode, xMetric: string | null): string 
   return fmtStep(val);
 }
 
+/** Exact high-precision X formatter for cursor tooltip & synced crosshair readouts. */
+export function fmtXExact(val: number, xMode: XMode, xMetric: string | null): string {
+  if (!Number.isFinite(val)) return "";
+  if (xMode === "step") return Math.round(val).toLocaleString();
+  if (xMode === "tokens") return fmtTokens(val);
+  if (xMode === "wall") return val < 1 ? `${(val * 60).toFixed(1)}m` : `${val.toFixed(2)}h`;
+  if (xMode === "metric") {
+    if (xMetric && xMetric.includes("tokens") && val >= 1e5) return fmtTokens(val);
+    return fmtAuto(val);
+  }
+  return Math.round(val).toLocaleString();
+}
+
 export function fmtAuto(v: number): string {
   if (!Number.isFinite(v)) return "—";
   const abs = Math.abs(v);
@@ -418,30 +431,115 @@ export function fmtAuto(v: number): string {
   return v.toExponential(2);
 }
 
-export function fmtValue(v: number | null | undefined, unit: UnitFormat = "auto", compact = false): string {
+export function fmtTickAuto(v: number, span?: number): string {
+  if (!Number.isFinite(v)) return "";
+  const abs = Math.abs(v);
+  if (abs === 0) return "0";
+  if (abs >= 1e6) return fmtTokens(v);
+  if (abs >= 1e4) return `${(v / 1e3).toFixed(1).replace(/\.0$/, "")}K`;
+  if (abs < 1e-2) return v.toExponential(1).replace("e-0", "e-").replace("e+0", "e+");
+  const refSpan = span && span > 0 ? span : abs;
+  if (refSpan < 0.01) return v.toFixed(4);
+  if (refSpan < 0.1) return v.toFixed(3);
+  if (refSpan < 2) return v.toFixed(2);
+  if (refSpan < 20) return v.toFixed(1);
+  return String(Math.round(v));
+}
+
+export function fmtValue(
+  v: number | null | undefined,
+  unit: UnitFormat = "auto",
+  compact = false,
+  span?: number
+): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";
   switch (unit) {
-    case "nats":
-      return compact ? v.toFixed(2) : v.toFixed(4);
+    case "nats": {
+      const abs = Math.abs(v);
+      if (!compact) {
+        return abs > 0 && abs < 1e-3 ? v.toExponential(2) : v.toFixed(4);
+      }
+      if (abs > 0 && abs < 1e-2) {
+        return v.toExponential(1).replace("e-0", "e-").replace("e+0", "e+");
+      }
+      if (abs > 0 && abs < 0.1) return v.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
+      const ref = span && span > 0 ? span : abs;
+      return ref < 0.1 ? v.toFixed(3) : ref < 2 ? v.toFixed(2) : v.toFixed(1);
+    }
     case "pct": {
       const scaled = Math.abs(v) <= 1.0001 ? v * 100 : v;
-      return compact ? `${Math.round(scaled)}%` : `${scaled.toFixed(2)}%`;
+      if (!compact) return `${scaled.toFixed(2)}%`;
+      const ref = span && span > 0 ? (Math.abs(v) <= 1.0001 ? span * 100 : span) : Math.abs(scaled);
+      return ref < 2 ? `${scaled.toFixed(1)}%` : `${Math.round(scaled)}%`;
     }
     case "kps":
-      return v >= 1000 ? `${Math.round(v / 1000)}K/s` : `${Math.round(v)}/s`;
-    case "delta":
-      return `${v >= 0 ? "+" : ""}${compact ? v.toFixed(2) : v.toFixed(4)}`;
+      return Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(Math.abs(v) >= 1e4 ? 0 : 1)}K/s` : `${Math.round(v)}/s`;
+    case "delta": {
+      const sign = v >= 0 ? "+" : "";
+      if (!compact) return `${sign}${v.toFixed(4)}`;
+      const ref = span && span > 0 ? span : Math.abs(v);
+      return `${sign}${ref < 0.02 ? v.toFixed(4) : ref < 0.2 ? v.toFixed(3) : v.toFixed(2)}`;
+    }
     case "raw":
-      return String(v);
+      return compact ? fmtTickAuto(v, span) : String(v);
     default:
-      return compact ? (Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2)) : fmtAuto(v);
+      return compact ? fmtTickAuto(v, span) : fmtAuto(v);
   }
+}
+
+/** Generate clean log10 tick splits that work for BOTH multi-decade AND narrow scaling-law spans (e.g. [2.4, 3.2]). */
+export function niceLogSplits(minV: number, maxV: number, maxTicks = 7): number[] {
+  if (!Number.isFinite(minV) || !Number.isFinite(maxV) || minV <= 0 || maxV <= minV) {
+    return minV > 0 ? [minV] : [];
+  }
+  const logMin = Math.log10(minV);
+  const logMax = Math.log10(maxV);
+  const decades = logMax - logMin;
+
+  // Multi-decade range: powers of 10 + optional 2, 5 subdivisions
+  if (decades >= 1.2) {
+    const loE = Math.floor(logMin);
+    const hiE = Math.ceil(logMax);
+    const mults = decades > 4 ? [1] : decades > 2.2 ? [1, 3] : [1, 2, 5];
+    const out: number[] = [];
+    for (let e = loE; e <= hiE; e++) {
+      const base = Math.pow(10, e);
+      for (const m of mults) {
+        const v = m * base;
+        if (v >= minV * 0.995 && v <= maxV * 1.005) out.push(v);
+      }
+    }
+    if (out.length >= 2) return out;
+  }
+
+  // Narrow range (< 1.2 decades, e.g. eval loss 2.4 -> 3.3 or steps 500 -> 2500):
+  // Generate clean nice linear-spaced values inside [minV, maxV] so the axis is never empty!
+  const rawStep = (maxV - minV) / Math.max(2, maxTicks - 1);
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const norm = rawStep / mag;
+  const step = norm < 1.5 ? mag : norm < 3 ? 2 * mag : norm < 7 ? 5 * mag : 10 * mag;
+  const start = Math.ceil(minV / step) * step;
+  const out: number[] = [];
+  for (let v = start; v <= maxV + step * 1e-6 && out.length < maxTicks + 4; v += step) {
+    if (v > 0) out.push(Number(v.toPrecision(6)));
+  }
+  return out.length >= 2 ? out : [minV, maxV];
 }
 
 export function inferUnitForMetric(metric: string): UnitFormat {
   const m = metric.toLowerCase();
   if (m.includes("loss")) return "nats";
-  if (m.includes("acc") || m.includes("pct") || m.includes("util") || m.includes("efficiency")) return "pct";
+  if (
+    m.includes("acc") ||
+    m.includes("pct") ||
+    m.includes("util") ||
+    m.includes("efficiency") ||
+    m.endsWith("_p") ||
+    m.includes("/macro_p") ||
+    m.includes("_p/")
+  ) {
+    return "pct";
+  }
   if (m.includes("tokens_per_second") || m.includes("tok_per_s")) return "kps";
   return "auto";
 }
