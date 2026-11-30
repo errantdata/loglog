@@ -3,9 +3,12 @@ import { CodeArtifactInspector } from "./components/CodeArtifactInspector";
 import { ConfigDiffTable } from "./components/ConfigDiffTable";
 import { KpiEditorModal } from "./components/KpiEditorModal";
 import { KpiStrip } from "./components/KpiStrip";
+import { Icon, type IconName } from "./components/Icons";
+import { LogLogLogo } from "./components/LogLogLogo";
 import { MetricChart } from "./components/MetricChart";
 import { PanelEditorModal } from "./components/PanelEditorModal";
 import { ReportComposer } from "./components/ReportComposer";
+import { SidebarSection } from "./components/SidebarSection";
 import {
   deleteViewApi,
   fetchConfigDiff,
@@ -18,6 +21,8 @@ import {
 import { getRunColor } from "./lib/colors";
 import { buildDefaultViewConfig } from "./lib/defaults";
 import { inferUnitForMetric } from "./lib/math";
+import { SIDEBAR_BASE_W, SIDEBAR_RAIL_W, useSidebarLayout } from "./lib/useSidebarLayout";
+import { useResolvedTheme } from "./lib/useResolvedTheme";
 import type {
   AlertItem,
   ConfigDiffResponse,
@@ -34,7 +39,7 @@ type TabKey = "charts" | "config" | "inspect" | "reports";
 
 export function App() {
   const [tab, setTab] = useState<TabKey>("charts");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const sidebar = useSidebarLayout();
   const [runs, setRuns] = useState<RunMeta[]>([]);
   const [metrics, setMetrics] = useState<string[]>([]);
   const [roots, setRoots] = useState<string[]>([]);
@@ -66,9 +71,14 @@ export function App() {
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
   };
 
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", view?.theme || "dark");
-  }, [view?.theme]);
+  // Applied during render (idempotent) rather than in an effect: charts resolve their
+  // theme-stepped run colours while rendering, so the attribute must already be current.
+  const themeAttr = view?.theme || "dark";
+  // Re-render on OS light/dark switches while on "system" so run swatches re-resolve.
+  useResolvedTheme(view?.theme);
+  if (typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") !== themeAttr) {
+    document.documentElement.setAttribute("data-theme", themeAttr);
+  }
 
   useEffect(() => {
     if (!view || !initializedRef.current) return;
@@ -314,155 +324,195 @@ export function App() {
   };
 
   const shortRoot = roots[0] ? roots[0].split("/").slice(-2).join("/") : "local";
+  const statusLine = error
+    ? "Connection error"
+    : `${runs.length} ${runs.length === 1 ? "run" : "runs"} · ${metrics.length} ${metrics.length === 1 ? "metric" : "metrics"}`;
+
+  const railButtons: { key: TabKey; icon: IconName; label: string }[] = [
+    { key: "charts", icon: "charts", label: "Charts" },
+    { key: "config", icon: "config", label: "Config Diff" },
+    { key: "inspect", icon: "code", label: "Code & Artifacts" },
+    { key: "reports", icon: "reports", label: "Frozen Reports" },
+  ];
 
   return (
-    <div class="app-shell">
+    <div
+      class={`app-shell ${sidebar.resizing ? "resizing" : ""}`}
+      style={{
+        "--sidebar-w": `${sidebar.effectiveWidth}px`,
+        "--sidebar-base-w": `${SIDEBAR_BASE_W}px`,
+        "--sidebar-scale": String(sidebar.scale),
+      }}
+    >
       {/* ================================================================= */}
-      {/* FIXED LEFT SIDEBAR (never moves while scrolling charts)           */}
+      {/* FIXED, RESIZABLE LEFT SIDEBAR (never moves while scrolling charts) */}
       {/* ================================================================= */}
-      <aside class={`sidebar ${sidebarCollapsed ? "collapsed" : ""}`}>
+      <aside class={`sidebar ${sidebar.collapsed ? "collapsed" : ""}`}>
         <div class="sidebar-head">
-          {!sidebarCollapsed && (
+          {!sidebar.collapsed && (
             <div class="brand">
-              <span class="brand-dot" />
-              <div style={{ minWidth: 0 }}>
+              <LogLogLogo size={30} />
+              <div class="brand-text">
                 <h1>LogLog</h1>
-                <div class="status-sub" title={roots.join(", ")}>
-                  {error ? "Connection error" : `${runs.length} run · ${metrics.length}m · ${shortRoot}`}
+                <div class={`status-sub ${error ? "error" : ""}`}>{statusLine}</div>
+                <div class="status-sub root" title={roots.join(", ")}>
+                  {shortRoot}
                 </div>
               </div>
             </div>
           )}
           <button
-            class="btn icon"
-            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            class="btn icon ghost"
+            title={sidebar.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-label={sidebar.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={() => sidebar.setCollapsed(!sidebar.collapsed)}
           >
-            {sidebarCollapsed ? "»" : "«"}
+            <Icon name="sidebar" />
           </button>
         </div>
 
-        {sidebarCollapsed ? (
+        {sidebar.collapsed ? (
           <div class="sidebar-rail">
-            <button class={`btn icon ${tab === "charts" ? "active" : ""}`} title="Charts" onClick={() => setTab("charts")}>📈</button>
-            <button class={`btn icon ${tab === "config" ? "active" : ""}`} title="Config Diff" onClick={() => setTab("config")}>⚙</button>
-            <button class={`btn icon ${tab === "inspect" ? "active" : ""}`} title="Code & Artifacts" onClick={() => setTab("inspect")}>📦</button>
-            <button class={`btn icon ${tab === "reports" ? "active" : ""}`} title="Frozen Reports" onClick={() => setTab("reports")}>❄</button>
-            <button class="btn icon primary" title="Add Panel" onClick={() => setEditingPanel("new")}>+</button>
-            <button class="btn icon" title="Refresh" onClick={refreshData}>↻</button>
+            {railButtons.map((b) => (
+              <button
+                key={b.key}
+                class={`rail-btn ${tab === b.key ? "active" : ""}`}
+                title={b.label}
+                aria-label={b.label}
+                onClick={() => setTab(b.key)}
+              >
+                <Icon name={b.icon} size={18} />
+              </button>
+            ))}
+            <div class="rail-sep" />
+            <button class="rail-btn cta" title="Add chart panel" aria-label="Add chart panel" onClick={() => setEditingPanel("new")}>
+              <Icon name="plus" size={18} />
+            </button>
+            <button class="rail-btn" title="Refresh now" aria-label="Refresh now" onClick={refreshData}>
+              <Icon name="refresh" size={18} />
+            </button>
           </div>
         ) : (
           <>
             <div class="sidebar-scroll">
               {/* Primary CTA + Navigation */}
-              <div class="sidebar-section">
-                <button class="btn primary block" onClick={() => setEditingPanel("new")}>
-                  + Add Chart Panel
+              <div class="sidebar-section nav">
+                <button class="btn cta block lg" onClick={() => setEditingPanel("new")}>
+                  <Icon name="plus" size={15} />
+                  Add Chart Panel
                 </button>
                 <nav class="sidebar-nav">
-                  <button class={`sidebar-nav-btn ${tab === "charts" ? "active" : ""}`} onClick={() => setTab("charts")}>
-                    <span>Charts</span>
-                    <span class="badge">{currentView.panels.length}</span>
-                  </button>
-                  <button class={`sidebar-nav-btn ${tab === "config" ? "active" : ""}`} onClick={() => setTab("config")}>
-                    <span>Config Diff</span>
-                  </button>
-                  <button class={`sidebar-nav-btn ${tab === "inspect" ? "active" : ""}`} onClick={() => setTab("inspect")}>
-                    <span>Code &amp; Artifacts</span>
-                  </button>
-                  <button class={`sidebar-nav-btn ${tab === "reports" ? "active" : ""}`} onClick={() => setTab("reports")}>
-                    <span>Frozen Reports</span>
-                    <span class="badge">{reports.length}</span>
-                  </button>
+                  {railButtons.map((b) => (
+                    <button
+                      key={b.key}
+                      class={`sidebar-nav-btn ${tab === b.key ? "active" : ""}`}
+                      onClick={() => setTab(b.key)}
+                    >
+                      <Icon name={b.icon} size={15} />
+                      <span class="sidebar-nav-label">{b.label}</span>
+                      {b.key === "charts" && <span class="badge">{currentView.panels.length}</span>}
+                      {b.key === "reports" && <span class="badge">{reports.length}</span>}
+                    </button>
+                  ))}
                 </nav>
               </div>
 
-              {/* Global Defaults (each panel can override independently!) */}
-              <div class="sidebar-section">
-                <div class="sidebar-section-head" title="Default X/Y scales and smoothing for panels set to Global">
-                  <span>Global Defaults</span>
-                </div>
-
-                <div class="field">
-                  <label class="field-label">Default X-Axis</label>
+              {/* Chart Defaults (each panel can override independently) */}
+              <SidebarSection
+                id="defaults"
+                title="Chart Defaults"
+                hint="Default X/Y scales and smoothing for panels set to Global"
+                open={sidebar.isSectionOpen("defaults")}
+                onToggle={sidebar.toggleSection}
+              >
+                <div class="sidebar-row">
+                  <span class="sidebar-label">X-axis</span>
                   <div class="pill-group full">
                     {(["step", "tokens", "wall", "metric"] as XMode[]).map((m) => (
                       <button
                         key={m}
-                        class={`btn xs ${currentView.xMode === m ? "active" : ""}`}
+                        class={`btn ${currentView.xMode === m ? "active" : ""}`}
                         onClick={() => updateView({ xMode: m })}
                       >
-                        {m === "tokens" ? "Tok" : m === "step" ? "Step" : m === "wall" ? "Wall" : "Metric"}
+                        {m === "tokens" ? "Tokens" : m === "step" ? "Step" : m === "wall" ? "Wall" : "Metric"}
                       </button>
                     ))}
                   </div>
                 </div>
 
                 {currentView.xMode === "metric" && (
-                  <select
-                    class="select full"
-                    value={currentView.xMetric || ""}
-                    onChange={(e) => updateView({ xMetric: (e.target as HTMLSelectElement).value || null })}
-                  >
-                    <option value="">Choose X metric...</option>
-                    {metrics.map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
+                  <div class="sidebar-row">
+                    <span class="sidebar-label" />
+                    <select
+                      class="select full"
+                      value={currentView.xMetric || ""}
+                      onChange={(e) => updateView({ xMetric: (e.target as HTMLSelectElement).value || null })}
+                    >
+                      <option value="">Choose X metric...</option>
+                      {metrics.map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                  </div>
                 )}
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }}>
-                  <button
-                    class={`btn sm ${currentView.logX ? "active" : ""}`}
-                    onClick={() => updateView({ logX: !currentView.logX })}
-                    title="Default X-axis scale for panels set to Global"
-                  >
-                    {currentView.logX ? "X: Log" : "X: Lin"}
-                  </button>
-                  <button
-                    class={`btn sm ${currentView.logY ? "active" : ""}`}
-                    onClick={() => updateView({ logY: !currentView.logY })}
-                    title="Default Y-axis scale for panels set to Global"
-                  >
-                    {currentView.logY ? "Y: Log" : "Y: Lin"}
-                  </button>
+                <div class="sidebar-row">
+                  <span class="sidebar-label">Scale</span>
+                  <div class="pill-group full">
+                    <button
+                      class={`btn ${currentView.logX ? "active" : ""}`}
+                      onClick={() => updateView({ logX: !currentView.logX })}
+                      title="Default X-axis scale for panels set to Global"
+                    >
+                      X: {currentView.logX ? "Log" : "Lin"}
+                    </button>
+                    <button
+                      class={`btn ${currentView.logY ? "active" : ""}`}
+                      onClick={() => updateView({ logY: !currentView.logY })}
+                      title="Default Y-axis scale for panels set to Global"
+                    >
+                      Y: {currentView.logY ? "Log" : "Lin"}
+                    </button>
+                  </div>
                 </div>
 
-                <label class="slider-wrap full" title="Default EMA smoothing for panels without per-panel smooth">
-                  <span>Smooth</span>
-                  <input
-                    type="range"
-                    min="0"
-                    max="0.95"
-                    step="0.05"
-                    value={currentView.smoothAlpha}
-                    onInput={(e) => updateView({ smoothAlpha: parseFloat((e.target as HTMLInputElement).value) })}
-                  />
-                  <span>{currentView.smoothAlpha.toFixed(2)}</span>
+                <label class="sidebar-row" title="Default EMA smoothing for panels without per-panel smooth">
+                  <span class="sidebar-label">Smooth</span>
+                  <span class="sidebar-slider">
+                    <input
+                      type="range"
+                      min="0"
+                      max="0.95"
+                      step="0.05"
+                      value={currentView.smoothAlpha}
+                      onInput={(e) => updateView({ smoothAlpha: parseFloat((e.target as HTMLInputElement).value) })}
+                    />
+                    <span class="sidebar-slider-value">{currentView.smoothAlpha.toFixed(2)}</span>
+                  </span>
                 </label>
 
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "var(--muted)", cursor: "pointer" }}>
+                <label class="sidebar-check">
                   <input
                     type="checkbox"
                     checked={currentView.showRawGhost}
                     onChange={(e) => updateView({ showRawGhost: (e.target as HTMLInputElement).checked })}
                   />
-                  <span>Show raw ghost behind smooth</span>
+                  <span>Show raw series behind smoothed line</span>
                 </label>
-              </div>
+              </SidebarSection>
 
               {/* Runs */}
-              <div class="sidebar-section">
-                <div class="sidebar-section-head">
-                  <span>Runs ({matchingRuns.length}/{runs.length})</span>
-                  <button class="btn xs" onClick={() => setEditingKpis(true)} title="Customize KPI strip slots & ETA">
-                    KPIs
-                  </button>
-                </div>
+              <SidebarSection
+                id="runs"
+                title="Runs"
+                count={matchingRuns.length === runs.length ? runs.length : `${matchingRuns.length}/${runs.length}`}
+                open={sidebar.isSectionOpen("runs")}
+                onToggle={sidebar.toggleSection}
+              >
                 {runs.length > 1 && (
                   <input
                     class="input full"
-                    placeholder="Filter runs (regex)..."
+                    placeholder="Filter runs (regex)…"
                     value={runFilter}
                     onInput={(e) => setRunFilter((e.target as HTMLInputElement).value)}
                   />
@@ -480,6 +530,7 @@ export function App() {
                           type="checkbox"
                           checked={!isHidden}
                           title={isHidden ? "Show run" : "Hide run"}
+                          aria-label={isHidden ? `Show ${label}` : `Hide ${label}`}
                           onChange={() => {
                             updateView({
                               hiddenRuns: isHidden
@@ -488,7 +539,7 @@ export function App() {
                             });
                           }}
                         />
-                        <label title="Change run color" style={{ display: "inline-flex", position: "relative", cursor: "pointer" }}>
+                        <label title="Change run color" class="color-swatch-wrap">
                           <span class="color-swatch" style={{ background: color }} />
                           <input
                             type="color"
@@ -498,10 +549,10 @@ export function App() {
                                 runColors: { ...currentView.runColors, [r.run_key]: (e.target as HTMLInputElement).value },
                               })
                             }
-                            style={{ position: "absolute", opacity: 0, width: 0, height: 0 }}
                           />
                         </label>
-                        <span
+                        <button
+                          type="button"
                           class="sidebar-run-name"
                           title={`${label} (step ${r.last_step}) — click to inspect`}
                           onClick={() => {
@@ -510,72 +561,90 @@ export function App() {
                           }}
                         >
                           {label}
-                        </span>
+                        </button>
                         {runs.length >= 2 && (
                           <button
-                            class={`btn xs ${isPinned ? "active" : ""}`}
-                            title="Pin as Δ baseline"
+                            class={`btn xs ${isPinned ? "active" : "ghost"}`}
+                            title={isPinned ? "Baseline for delta (Δ) panels" : "Set as baseline for delta (Δ) panels"}
+                            aria-label={isPinned ? `${label} is the baseline` : `Set ${label} as baseline`}
+                            aria-pressed={isPinned}
                             onClick={() => updateView({ baselineRunKey: r.run_key })}
                           >
-                            ★
+                            <Icon name={isPinned ? "starFilled" : "star"} size={13} />
                           </button>
                         )}
                       </div>
                     );
                   })}
                 </div>
-              </div>
+              </SidebarSection>
 
-              {/* Quick Metric Picker right in the fixed sidebar */}
-              <div class="sidebar-section">
-                <div class="sidebar-section-head">
-                  <span>Quick Add Metric ({metrics.length})</span>
-                </div>
+              {/* Quick Metric Picker */}
+              <SidebarSection
+                id="metrics"
+                title="Quick Add Metric"
+                count={metrics.length}
+                open={sidebar.isSectionOpen("metrics")}
+                onToggle={sidebar.toggleSection}
+              >
                 <input
                   class="input full"
-                  placeholder="Search metrics to plot..."
+                  placeholder="Search metrics to plot…"
                   value={metricQuickFilter}
                   onInput={(e) => setMetricQuickFilter((e.target as HTMLInputElement).value)}
                 />
                 <div class="sidebar-metric-list">
-                  {sidebarFilteredMetrics.map((m) => (
-                    <div
-                      key={m}
-                      class="sidebar-metric-row"
-                      title={`Click to add "${m}" as a new chart panel`}
-                      onClick={() => handlePinQuickMetric(m, "line")}
-                    >
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m}</span>
-                      <span style={{ color: "var(--c1)", fontWeight: 700 }}>+</span>
-                    </div>
-                  ))}
-                  {metrics.length > sidebarFilteredMetrics.length && (
-                    <div class="panel-sub" style={{ padding: "2px 6px" }}>
-                      Type to filter all {metrics.length} metrics…
+                  {sidebarFilteredMetrics.map((m) => {
+                    const slash = m.lastIndexOf("/");
+                    return (
+                      <button
+                        type="button"
+                        key={m}
+                        class="sidebar-metric-row"
+                        title={`Add "${m}" as a new chart panel`}
+                        onClick={() => handlePinQuickMetric(m, "line")}
+                      >
+                        <span class="sidebar-metric-name">
+                          {slash >= 0 && <span class="sidebar-metric-prefix">{m.slice(0, slash + 1)}</span>}
+                          {m.slice(slash + 1)}
+                        </span>
+                        <Icon name="plus" size={13} class="sidebar-metric-add" />
+                      </button>
+                    );
+                  })}
+                  {sidebarFilteredMetrics.length === 0 && (
+                    <div class="sidebar-empty">
+                      {metricQuickFilter.trim() ? `No metrics match “${metricQuickFilter}”` : "No metrics logged yet."}
                     </div>
                   )}
+                  {metrics.length > sidebarFilteredMetrics.length && sidebarFilteredMetrics.length > 0 && (
+                    <div class="sidebar-empty">Type to filter all {metrics.length} metrics…</div>
+                  )}
                 </div>
-              </div>
+              </SidebarSection>
 
               {/* Saved Views & Reports */}
-              <div class="sidebar-section">
-                <div class="sidebar-section-head">
-                  <span>Layout Views</span>
-                </div>
+              <SidebarSection
+                id="views"
+                title="Layout Views"
+                count={savedViews.length || undefined}
+                open={sidebar.isSectionOpen("views")}
+                onToggle={sidebar.toggleSection}
+              >
                 <select
                   class="select full"
                   value={activeViewId}
                   onChange={(e) => handleLoadView((e.target as HTMLSelectElement).value)}
                 >
-                  <option value="">Saved Views ({savedViews.length})</option>
+                  <option value="">{savedViews.length ? "Load a saved view…" : "No saved views yet"}</option>
                   {savedViews.map((v) => (
                     <option key={v.id} value={v.id}>{v.name}</option>
                   ))}
                 </select>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "5px" }}>
-                  <button class="btn sm" onClick={handleSaveNamedView}>Save View</button>
+                <div class="sidebar-btn-grid">
+                  <button class="btn" onClick={handleSaveNamedView}>Save View</button>
                   <button
-                    class="btn sm"
+                    class="btn"
                     onClick={() => {
                       setView(buildDefaultViewConfig(runs, metrics));
                       setActiveViewId("");
@@ -584,59 +653,88 @@ export function App() {
                   >
                     Reset
                   </button>
-                  <button class="btn sm" onClick={handleExportViewJson}>Export JSON</button>
-                  <button class="btn sm" onClick={handleImportViewJson}>Import JSON</button>
+                  <button class="btn" onClick={handleExportViewJson}>Export JSON</button>
+                  <button class="btn" onClick={handleImportViewJson}>Import JSON</button>
                 </div>
                 {activeViewId && (
-                  <button class="btn sm danger block" onClick={handleDeleteView}>
+                  <button class="btn danger block" onClick={handleDeleteView}>
                     Delete Selected View
                   </button>
                 )}
-                <button class="btn sm block" onClick={() => setTab("reports")}>
-                  ❄ Freeze Shareable Report
+                <button class="btn block" onClick={() => setTab("reports")}>
+                  <Icon name="reports" size={14} />
+                  Freeze Shareable Report
                 </button>
-              </div>
+              </SidebarSection>
             </div>
 
             {/* Pinned Sidebar Footer */}
             <div class="sidebar-footer">
-              <select
-                class="select xs"
-                title="Auto-refresh interval"
-                value={String(autoRefreshSec)}
-                onChange={(e) => setAutoRefreshSec(Number((e.target as HTMLSelectElement).value))}
-              >
-                <option value="0">Auto: Off</option>
-                <option value="5">5s</option>
-                <option value="15">15s</option>
-                <option value="30">30s</option>
-              </select>
-              <button
-                class="btn xs"
-                onClick={refreshData}
-                title={lastUpdated ? `Last updated ${new Date(lastUpdated * 1000).toLocaleTimeString()}` : "Refresh now"}
-              >
-                ↻ Refresh
-              </button>
-              <button
-                class="btn xs"
-                title="Switch Dark / Light / System theme"
-                onClick={() => {
-                  const next = currentView.theme === "dark" ? "light" : currentView.theme === "light" ? "system" : "dark";
-                  updateView({ theme: next });
-                }}
-              >
-                {currentView.theme === "dark" ? "☾" : currentView.theme === "light" ? "☀" : "◐"}
-              </button>
+              <label class="sidebar-footer-refresh" title="Auto-refresh interval">
+                <span>Auto</span>
+                <select
+                  class="select"
+                  value={String(autoRefreshSec)}
+                  onChange={(e) => setAutoRefreshSec(Number((e.target as HTMLSelectElement).value))}
+                >
+                  <option value="0">Off</option>
+                  <option value="5">5s</option>
+                  <option value="15">15s</option>
+                  <option value="30">30s</option>
+                </select>
+              </label>
+              <div class="sidebar-footer-actions">
+                <button
+                  class="btn icon ghost"
+                  onClick={refreshData}
+                  aria-label="Refresh now"
+                  title={lastUpdated ? `Refresh now · last updated ${new Date(lastUpdated * 1000).toLocaleTimeString()}` : "Refresh now"}
+                >
+                  <Icon name="refresh" size={15} />
+                </button>
+                <button
+                  class="btn icon ghost"
+                  title={`Theme: ${currentView.theme} (click to cycle Dark / Light / System)`}
+                  aria-label="Cycle theme"
+                  onClick={() => {
+                    const next = currentView.theme === "dark" ? "light" : currentView.theme === "light" ? "system" : "dark";
+                    updateView({ theme: next });
+                  }}
+                >
+                  <Icon name={currentView.theme === "dark" ? "moon" : currentView.theme === "light" ? "sun" : "contrast"} size={15} />
+                </button>
+              </div>
             </div>
           </>
         )}
       </aside>
 
+      {/* Drag handle: scales the sidebar; double-click to reset, drag to the far left to collapse */}
+      <div
+        class="sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        aria-valuemin={SIDEBAR_RAIL_W}
+        aria-valuemax={sidebar.maxWidth()}
+        aria-valuenow={sidebar.effectiveWidth}
+        aria-valuetext={sidebar.collapsed ? "Collapsed" : `${Math.round(sidebar.scale * 100)}% size`}
+        tabIndex={0}
+        title="Drag to scale the sidebar · double-click to reset · drag far left to collapse"
+        {...sidebar.handleProps}
+      >
+        <span class="sidebar-resizer-grip" aria-hidden="true" />
+        {sidebar.resizing && (
+          <span class="sidebar-resizer-badge" aria-hidden="true">
+            {sidebar.collapsed ? "Collapse" : `${Math.round(sidebar.scale * 100)}%`}
+          </span>
+        )}
+      </div>
+
       {/* ================================================================= */}
       {/* SCROLLABLE MAIN WORKSPACE                                         */}
       {/* ================================================================= */}
-      <main class={`main-content ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
+      <main class="main-content">
         {error && (
           <div class="panel" style={{ borderColor: "var(--danger)", color: "var(--danger)" }}>
             Fetch error: {error}
@@ -666,6 +764,7 @@ export function App() {
             else delete next[rk];
             updateView({ runAliases: next });
           }}
+          onEditKpis={() => setEditingKpis(true)}
           onInspectRun={(rk) => {
             setInspectRunKey(rk);
             setTab("inspect");
@@ -713,7 +812,8 @@ export function App() {
                   <span class="panel-sub">Pin individual metrics or an entire group at once</span>
                 </div>
                 <button class="btn sm" onClick={() => setExplorerOpen(!explorerOpen)}>
-                  {explorerOpen ? "Hide Groups ▲" : "Show Groups ▼"}
+                  {explorerOpen ? "Hide groups" : "Show groups"}
+                  <Icon name="caret" size={12} class={explorerOpen ? "flip" : undefined} />
                 </button>
               </div>
 
@@ -774,7 +874,7 @@ export function App() {
                             </span>
                             {runs.length >= 2 && (
                               <span
-                                style={{ color: "var(--c1)", fontWeight: 700 }}
+                                style={{ color: "var(--accent-text)", fontWeight: 700 }}
                                 title="Pin as Matched-X Delta (run − baseline)"
                                 onClick={(e) => {
                                   e.stopPropagation();

@@ -98,10 +98,10 @@ function MediaPayloadViewer({ data, item, runKey }: { data: any; item: any; runK
       <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
         {data.title && <div style={{ fontWeight: 600 }}>{data.title}</div>}
         {rows.map(([lbl, val]) => (
-          <div key={lbl} style={{ display: "grid", gridTemplateColumns: "140px 1fr 90px", gap: "8px", alignItems: "center", fontFamily: "var(--mono)", fontSize: "11.5px" }}>
+          <div key={lbl} style={{ display: "grid", gridTemplateColumns: "140px 1fr 90px", gap: "8px", alignItems: "center", fontFamily: "var(--mono)", fontSize: "12px" }}>
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{lbl}</span>
             <div style={{ background: "var(--surface)", height: "14px", borderRadius: "4px", overflow: "hidden" }}>
-              <div style={{ width: `${(100 * val) / maxV}%`, height: "100%", background: "var(--c1)" }} />
+              <div style={{ width: `${(100 * val) / maxV}%`, height: "100%", background: "var(--series-1)" }} />
             </div>
             <span style={{ textAlign: "right" }}>{val.toLocaleString()}</span>
           </div>
@@ -122,7 +122,7 @@ function MediaPayloadViewer({ data, item, runKey }: { data: any; item: any; runK
             style={{
               flex: 1,
               height: `${Math.max(2, (100 * v) / maxV)}%`,
-              background: "var(--c1)",
+              background: "var(--series-1)",
               borderRadius: "2px 2px 0 0",
             }}
           />
@@ -138,6 +138,102 @@ function MediaPayloadViewer({ data, item, runKey }: { data: any; item: any; runK
   );
 }
 
+type InspectorTab = "code" | "artifacts" | "media" | "env";
+
+/** What belongs on each tab and how it gets there — shown whenever a tab (or the whole page) is empty. */
+const TAB_GUIDE: Record<InspectorTab, { title: string; what: string; how: string; auto?: boolean }> = {
+  code: {
+    title: "Code",
+    what: "Git commit, branch and uncommitted diff the run was launched from.",
+    how: "loglog.init(...)  # inside a git repo",
+    auto: true,
+  },
+  artifacts: {
+    title: "Artifacts",
+    what: "Versioned files a run produced or consumed: checkpoints, datasets, eval outputs.",
+    how: 'run.log_artifact("ckpt/", type="model")',
+  },
+  media: {
+    title: "Tables & Media",
+    what: "Rich results logged alongside scalars: tables, images, histograms, HTML.",
+    how: 'loglog.log({"preds": loglog.Table(columns=[...], data=rows)})',
+  },
+  env: {
+    title: "Environment",
+    what: "Package versions of the training environment (pip freeze), for reproducing the run.",
+    how: "loglog.init(...)  # pip freeze at start-up",
+    auto: true,
+  },
+};
+
+function TabEmpty({ tab, note }: { tab: InspectorTab; note?: string }) {
+  const g = TAB_GUIDE[tab];
+  return (
+    <div class="inspector-empty">
+      <div class="inspector-empty-what">{note || `Nothing here yet. ${g.what}`}</div>
+      <div class="inspector-empty-how">
+        <span>{g.auto ? "Captured automatically by" : "Log with"}</span>
+        <code>{g.how}</code>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Whole-page explainer shown when a run has no code, artifacts or media (the environment
+ * freeze alone doesn't count — it's captured for every SDK run). Sections that *do* have
+ * data are marked and clickable.
+ */
+function InspectorIntro({
+  run,
+  recorded,
+  onOpen,
+}: {
+  run: RunMeta | undefined;
+  recorded: Record<InspectorTab, boolean>;
+  onOpen: (tab: InspectorTab) => void;
+}) {
+  const isTb = run?.source === "tfevents";
+  return (
+    <div class="inspector-intro">
+      <div class="inspector-intro-head">
+        <h2>Code & Artifacts</h2>
+        <p>
+          Everything needed to reproduce or audit a run, beyond its metrics.{" "}
+          {isTb
+            ? "This run was read from TensorBoard event files, which only contain scalars — log it with the LogLog SDK to fill this page."
+            : `No code, artifacts or media have been recorded for ${run ? `“${run.name}”` : "this run"} yet.`}
+        </p>
+      </div>
+      <div class="inspector-intro-grid">
+        {(Object.keys(TAB_GUIDE) as InspectorTab[]).map((k) => {
+          const g = TAB_GUIDE[k];
+          const has = recorded[k];
+          const body = (
+            <>
+              <div class="inspector-intro-title">
+                <span>{g.title}</span>
+                {has ? <span class="badge live">recorded · view</span> : g.auto && <span class="badge">automatic</span>}
+              </div>
+              <div class="inspector-intro-what">{g.what}</div>
+              <code>{g.how}</code>
+            </>
+          );
+          return has ? (
+            <button key={k} type="button" class="inspector-intro-item recorded" onClick={() => onOpen(k)}>
+              {body}
+            </button>
+          ) : (
+            <div key={k} class="inspector-intro-item">
+              {body}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 interface CodeArtifactInspectorProps {
   runs: RunMeta[];
   initialRunKey: string | null;
@@ -146,12 +242,15 @@ interface CodeArtifactInspectorProps {
 export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspectorProps) {
   const [runA, setRunA] = useState<string>(initialRunKey || runs[0]?.run_key || "");
   const [runB, setRunB] = useState<string>("");
-  const [subTab, setSubTab] = useState<"code" | "artifacts" | "media" | "env">("code");
+  const [subTab, setSubTab] = useState<InspectorTab>("code");
   const [codeDiff, setCodeDiff] = useState<CodeDiffResponse | null>(null);
   const [details, setDetails] = useState<RunDetailsResponse | null>(null);
   const [selectedMediaIdx, setSelectedMediaIdx] = useState<number>(0);
   const [mediaData, setMediaData] = useState<any>(null);
   const [envFilter, setEnvFilter] = useState("");
+  const [loading, setLoading] = useState(true);
+  /** User clicked through the empty-page overview to a section that has data. */
+  const [showTabs, setShowTabs] = useState(false);
 
   useEffect(() => {
     if (initialRunKey && runs.some((r) => r.run_key === initialRunKey)) {
@@ -161,14 +260,27 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
     }
   }, [initialRunKey, runs]);
 
+  useEffect(() => setShowTabs(false), [runA]);
+
   useEffect(() => {
     if (!runA) return;
-    fetchCodeDiff(runA, runB || undefined).then(setCodeDiff).catch(() => setCodeDiff(null));
-    fetchRunDetails(runA).then((d) => {
-      setDetails(d);
+    // Drop the previous run's data immediately and ignore late responses from earlier
+    // selections, so nothing from run X is ever shown under run Y.
+    let cancelled = false;
+    setLoading(true);
+    setCodeDiff(null);
+    setDetails(null);
+    Promise.allSettled([fetchCodeDiff(runA, runB || undefined), fetchRunDetails(runA)]).then(([diff, det]) => {
+      if (cancelled) return;
+      setCodeDiff(diff.status === "fulfilled" ? diff.value : null);
+      setDetails(det.status === "fulfilled" ? det.value : null);
       setSelectedMediaIdx(0);
       setMediaData(null);
-    }).catch(() => setDetails(null));
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [runA, runB]);
 
   useEffect(() => {
@@ -190,6 +302,17 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
     .filter((ln) => !envFilter.trim() || ln.toLowerCase().includes(envFilter.toLowerCase()))
     .join("\n");
 
+  const runMeta = runs.find((r) => r.run_key === runA);
+  const loaded = !loading;
+  const recorded: Record<InspectorTab, boolean> = {
+    code: Boolean(codeDiff?.diff?.trim() || codeDiff?.git_a?.commit),
+    artifacts: Boolean(details?.artifacts.length),
+    media: Boolean(details?.media.length),
+    env: Boolean(details?.env?.trim()),
+  };
+  const nothingRecorded = loaded && !runB && !showTabs && !recorded.code && !recorded.artifacts && !recorded.media;
+  const cleanCommit = !runB && !codeDiff?.diff?.trim() && codeDiff?.git_a?.commit ? String(codeDiff.git_a.commit).slice(0, 10) : null;
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
       <div class="panel">
@@ -202,7 +325,7 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
               ))}
             </select>
 
-            {subTab === "code" && (
+            {!nothingRecorded && subTab === "code" && (
               <>
                 <span class="field-label" style={{ marginLeft: "8px" }}>Compare vs Run B:</span>
                 <select class="select" value={runB} onChange={(e) => setRunB((e.target as HTMLSelectElement).value)}>
@@ -215,23 +338,38 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
             )}
           </div>
 
-          <div class="nav-tabs">
-            <button class={`nav-tab ${subTab === "code" ? "active" : ""}`} onClick={() => setSubTab("code")}>
-              Code Diff
-            </button>
-            <button class={`nav-tab ${subTab === "artifacts" ? "active" : ""}`} onClick={() => setSubTab("artifacts")}>
-              Artifacts ({details?.artifacts.length ?? 0})
-            </button>
-            <button class={`nav-tab ${subTab === "media" ? "active" : ""}`} onClick={() => setSubTab("media")}>
-              Tables &amp; Media ({details?.media.length ?? 0})
-            </button>
-            <button class={`nav-tab ${subTab === "env" ? "active" : ""}`} onClick={() => setSubTab("env")}>
-              Environment
-            </button>
-          </div>
+          {!nothingRecorded && (
+            <div class="nav-tabs">
+              <button class={`nav-tab ${subTab === "code" ? "active" : ""}`} onClick={() => setSubTab("code")}>
+                Code Diff
+              </button>
+              <button class={`nav-tab ${subTab === "artifacts" ? "active" : ""}`} onClick={() => setSubTab("artifacts")}>
+                Artifacts ({details?.artifacts.length ?? 0})
+              </button>
+              <button class={`nav-tab ${subTab === "media" ? "active" : ""}`} onClick={() => setSubTab("media")}>
+                Tables &amp; Media ({details?.media.length ?? 0})
+              </button>
+              <button class={`nav-tab ${subTab === "env" ? "active" : ""}`} onClick={() => setSubTab("env")}>
+                Environment
+              </button>
+            </div>
+          )}
         </div>
 
-        {subTab === "code" && (
+        {!loaded && <div class="panel-sub" style={{ padding: "8px 0" }}>Loading…</div>}
+
+        {nothingRecorded && (
+          <InspectorIntro
+            run={runMeta}
+            recorded={recorded}
+            onOpen={(tab) => {
+              setSubTab(tab);
+              setShowTabs(true);
+            }}
+          />
+        )}
+
+        {loaded && !nothingRecorded && subTab === "code" && (
           <div>
             {codeDiff?.git_a?.commit && (
               <div class="panel-sub" style={{ marginBottom: "8px", display: "flex", flexWrap: "wrap", gap: "10px" }}>
@@ -241,21 +379,25 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
                 )}
               </div>
             )}
-            <CodeDiffView
-              diffText={codeDiff?.diff || ""}
-              emptyText={
-                runB
-                  ? "No differences between Run A and Run B code.patch snapshots."
-                  : "No code.patch recorded for this run (runs logged with LogLog SDK save git HEAD + diff automatically)."
-              }
-            />
+            {codeDiff?.diff?.trim() ? (
+              <CodeDiffView diffText={codeDiff.diff} />
+            ) : runB ? (
+              <div class="inspector-empty">
+                <div class="inspector-empty-what">No differences between the two runs' code snapshots.</div>
+              </div>
+            ) : (
+              <TabEmpty
+                tab="code"
+                note={cleanCommit ? `Working tree was clean at ${cleanCommit} — no uncommitted changes to show.` : undefined}
+              />
+            )}
           </div>
         )}
 
-        {subTab === "artifacts" && (
+        {loaded && !nothingRecorded && subTab === "artifacts" && (
           <div>
             {!details?.artifacts.length ? (
-              <div class="panel-sub">No artifacts logged for this run.</div>
+              <TabEmpty tab="artifacts" />
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 {details.artifacts.map((art: any) => (
@@ -309,10 +451,10 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
           </div>
         )}
 
-        {subTab === "media" && (
+        {loaded && !nothingRecorded && subTab === "media" && (
           <div>
             {!details?.media.length ? (
-              <div class="panel-sub">No tables, plots, histograms, images, or HTML media logged for this run.</div>
+              <TabEmpty tab="media" />
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 <div class="chip-list">
@@ -340,19 +482,25 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
           </div>
         )}
 
-        {subTab === "env" && (
+        {loaded && !nothingRecorded && subTab === "env" && (
           <div>
-            <div class="controls" style={{ marginBottom: "8px" }}>
-              <input
-                class="input"
-                placeholder="Filter packages (e.g. torch, triton)..."
-                value={envFilter}
-                onInput={(e) => setEnvFilter((e.target as HTMLInputElement).value)}
-              />
-            </div>
-            <pre class="code-diff" style={{ padding: "10px" }}>
-              {filteredEnv || "No env.txt recorded for this run."}
-            </pre>
+            {details?.env?.trim() && (
+              <div class="controls" style={{ marginBottom: "8px" }}>
+                <input
+                  class="input"
+                  placeholder="Filter packages (e.g. torch, triton)..."
+                  value={envFilter}
+                  onInput={(e) => setEnvFilter((e.target as HTMLInputElement).value)}
+                />
+              </div>
+            )}
+            {details?.env?.trim() ? (
+              <pre class="code-diff" style={{ padding: "10px" }}>
+                {filteredEnv || `No packages match “${envFilter}”.`}
+              </pre>
+            ) : (
+              <TabEmpty tab="env" />
+            )}
           </div>
         )}
       </div>

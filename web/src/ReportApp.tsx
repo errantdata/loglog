@@ -3,9 +3,12 @@ import { useEffect, useState } from "preact/hooks";
 import { CodeDiffView } from "./components/CodeArtifactInspector";
 import { ConfigDiffTable } from "./components/ConfigDiffTable";
 import { KpiStrip } from "./components/KpiStrip";
+import { LogLogLogo } from "./components/LogLogLogo";
 import { MetricChart } from "./components/MetricChart";
 import { buildDefaultViewConfig } from "./lib/defaults";
 import type { DashboardViewConfig, FrozenReportPayload, PanelConfig, XMode } from "./lib/types";
+import { Icon } from "./components/Icons";
+import { useResolvedTheme } from "./lib/useResolvedTheme";
 
 declare global {
   interface Window {
@@ -35,9 +38,12 @@ export function ReportApp() {
   // Allow per-panel interactive lin/log & smooth exploration even inside offline frozen reports!
   const [panelOverrides, setPanelOverrides] = useState<Record<string, PanelConfig>>({});
 
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", view.theme || "dark");
-  }, [view.theme]);
+  // Set during render so charts resolve theme-stepped run colours against the current theme.
+  const themeAttr = view.theme || "dark";
+  useResolvedTheme(view.theme); // re-render on OS light/dark switches while on "system"
+  if (document.documentElement.getAttribute("data-theme") !== themeAttr) {
+    document.documentElement.setAttribute("data-theme", themeAttr);
+  }
 
   useEffect(() => {
     if (payload) {
@@ -66,7 +72,7 @@ export function ReportApp() {
       <header class="topbar">
         <div class="topbar-row">
           <div class="brand">
-            <span class="brand-dot" />
+            <LogLogLogo size={28} />
             <div>
               <h1>{payload.meta.title}</h1>
               <div class="status-sub">
@@ -114,7 +120,8 @@ export function ReportApp() {
               class="btn sm"
               onClick={() => updateView({ theme: view.theme === "dark" ? "light" : "dark" })}
             >
-              {view.theme === "dark" ? "☾ Dark" : "☀ Light"}
+              <Icon name={view.theme === "dark" ? "moon" : "sun"} size={13} />
+              {view.theme === "dark" ? "Dark" : "Light"}
             </button>
           </div>
         </div>

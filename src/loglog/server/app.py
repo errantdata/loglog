@@ -10,13 +10,23 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from loglog.storage.layout import read_json_safe
 from loglog.storage.reports import STATIC_DIR, freeze_report
 from loglog.storage.scanner import RunStore
+
+# Same mark as the data-URI <link rel="icon"> in web/index.html & web/report_template.html
+# and web/src/components/LogLogLogo.tsx — keep all four in sync.
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#1c2433"/>'
+    '<path d="M8 15 Q28 21 56 31" fill="none" stroke="#f0b429" stroke-width="8" stroke-linecap="round"/>'
+    '<path d="M8 24 Q28 38 56 52" fill="none" stroke="#58a6ff" stroke-width="8.5" stroke-linecap="round"/>'
+    "</svg>"
+)
 
 
 class SaveViewRequest(BaseModel):
@@ -49,7 +59,7 @@ def create_app(
     app = FastAPI(
         title="LogLog",
         description="Local-first experiment tracker & scaling-law dashboard",
-        version="0.1.0",
+        version="0.1.1",
     )
     app.state.store = store
 
@@ -268,7 +278,12 @@ def create_app(
         _, hpath = _resolve_report_paths(report_hash)
         return HTMLResponse(hpath.read_text(encoding="utf-8"))
 
-    # --- Built frontend static SPA ---
+    # --- Favicon & Built frontend static SPA ---
+    @app.get("/favicon.svg")
+    @app.get("/favicon.ico")
+    def serve_favicon() -> Response:
+        return Response(content=FAVICON_SVG, media_type="image/svg+xml")
+
     assets_dir = STATIC_DIR / "assets"
     if assets_dir.is_dir():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")

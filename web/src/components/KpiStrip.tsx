@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { getRunColor } from "../lib/colors";
+import { Icon } from "./Icons";
 import { fmtTokens, fmtValue, inferUnitForMetric } from "../lib/math";
 import type { DashboardViewConfig, KpiSlot, RunMeta } from "../lib/types";
 
@@ -13,6 +14,8 @@ interface KpiStripProps {
   onChangeColor?: (runKey: string, color: string) => void;
   onChangeAlias?: (runKey: string, alias: string) => void;
   onInspectRun?: (runKey: string) => void;
+  /** Opens the KPI slot / ETA editor; renders a "Customize KPIs" control above the cards. */
+  onEditKpis?: () => void;
 }
 
 export function KpiStrip({
@@ -25,11 +28,29 @@ export function KpiStrip({
   onChangeColor,
   onChangeAlias,
   onInspectRun,
+  onEditKpis,
 }: KpiStripProps) {
   const [editingAlias, setEditingAlias] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState("");
 
-  if (!runs.length) return null;
+  // Rendered even with zero runs: it's the only way to open the KPI editor.
+  const header =
+    !readOnly && onEditKpis ? (
+<div class="kpi-strip-head">
+          <span class="kpi-strip-title">Run KPIs</span>
+          <button
+            type="button"
+            class="btn menu-trigger"
+            title="Choose which metrics these cards show, and set total steps for progress & ETA"
+            onClick={onEditKpis}
+          >
+            <Icon name="gear" size={13} />
+            Customize KPIs
+          </button>
+        </div>
+    ) : null;
+
+  if (!runs.length) return header ? <div class="kpi-strip">{header}</div> : null;
 
   const isSingleRun = runs.length === 1;
   const canCompare = allRuns.length >= 2;
@@ -57,154 +78,160 @@ export function KpiStrip({
   };
 
   return (
-    <div class={`cards ${isSingleRun ? "single-run" : view.compactKpis ? "compact" : ""}`}>
-      {runs.map((run) => {
-        const idx = Math.max(0, allRuns.findIndex((r) => r.run_key === run.run_key));
-        const color = getRunColor(run.run_key, idx, view.runColors);
-        const isPinned = canCompare && view.baselineRunKey === run.run_key;
-        const isHidden = view.hiddenRuns.includes(run.run_key);
-        const label = view.runAliases[run.run_key] || run.name;
-        const s = run.summary || {};
+    <div class="kpi-strip">
+      {header}
+      <div class={`cards ${isSingleRun ? "single-run" : view.compactKpis ? "compact" : ""}`}>
+        {runs.map((run) => {
+          const idx = Math.max(0, allRuns.findIndex((r) => r.run_key === run.run_key));
+          const color = getRunColor(run.run_key, idx, view.runColors);
+          const isPinned = canCompare && view.baselineRunKey === run.run_key;
+          const isHidden = view.hiddenRuns.includes(run.run_key);
+          const label = view.runAliases[run.run_key] || run.name;
+          const s = run.summary || {};
 
-        let pct: number | null = null;
-        if (typeof s["progress/pct_complete"] === "number") {
-          pct = s["progress/pct_complete"] <= 1 ? s["progress/pct_complete"] * 100 : s["progress/pct_complete"];
-        } else if (view.totalSteps && view.totalSteps > 0) {
-          pct = Math.min(100, (100 * (run.last_step || 0)) / view.totalSteps);
-        }
+          let pct: number | null = null;
+          if (typeof s["progress/pct_complete"] === "number") {
+            pct = s["progress/pct_complete"] <= 1 ? s["progress/pct_complete"] * 100 : s["progress/pct_complete"];
+          } else if (view.totalSteps && view.totalSteps > 0) {
+            pct = Math.min(100, (100 * (run.last_step || 0)) / view.totalSteps);
+          }
 
-        let tokStr = "";
-        if (typeof s["progress/tokens_billions"] === "number") {
-          tokStr = `${s["progress/tokens_billions"].toFixed(2)}B tok`;
-        } else if (typeof s["cumulative_tokens"] === "number") {
-          tokStr = `${fmtTokens(s["cumulative_tokens"])} tok`;
-        } else if (view.tokPerStep && view.tokPerStep > 0) {
-          tokStr = `${fmtTokens((run.last_step || 0) * view.tokPerStep)} tok`;
-        }
+          let tokStr = "";
+          if (typeof s["progress/tokens_billions"] === "number") {
+            tokStr = `${s["progress/tokens_billions"].toFixed(2)}B tok`;
+          } else if (typeof s["cumulative_tokens"] === "number") {
+            tokStr = `${fmtTokens(s["cumulative_tokens"])} tok`;
+          } else if (view.tokPerStep && view.tokPerStep > 0) {
+            tokStr = `${fmtTokens((run.last_step || 0) * view.tokPerStep)} tok`;
+          }
 
-        return (
-          <div
-            key={run.run_key}
-            class={`stat-card ${isPinned ? "pinned" : ""} ${isHidden ? "hidden-run" : ""}`}
-            style={{ borderTopColor: color }}
-          >
-            <div class="stat-head">
-              <div class="stat-name-wrap">
-                {!readOnly && onChangeColor ? (
-                  <label title="Change run color" style={{ display: "inline-flex", cursor: "pointer", position: "relative" }}>
-                    <span class="color-swatch" style={{ background: color }} />
+          return (
+            <div
+              key={run.run_key}
+              class={`stat-card ${isPinned ? "pinned" : ""} ${isHidden ? "hidden-run" : ""}`}
+              style={{ borderTopColor: color }}
+            >
+              <div class="stat-head">
+                <div class="stat-name-wrap">
+                  {!readOnly && onChangeColor ? (
+                    <label title="Change run color" style={{ display: "inline-flex", cursor: "pointer", position: "relative" }}>
+                      <span class="color-swatch" style={{ background: color }} />
+                      <input
+                        type="color"
+                        value={color}
+                        onInput={(e) => onChangeColor(run.run_key, (e.target as HTMLInputElement).value)}
+                        style={{ position: "absolute", opacity: 0, width: 0, height: 0 }}
+                      />
+                    </label>
+                  ) : (
+                    <span class="color-swatch" style={{ background: color, cursor: "default" }} />
+                  )}
+
+                  {editingAlias === run.run_key ? (
                     <input
-                      type="color"
-                      value={color}
-                      onInput={(e) => onChangeColor(run.run_key, (e.target as HTMLInputElement).value)}
-                      style={{ position: "absolute", opacity: 0, width: 0, height: 0 }}
-                    />
-                  </label>
-                ) : (
-                  <span class="color-swatch" style={{ background: color, cursor: "default" }} />
-                )}
-
-                {editingAlias === run.run_key ? (
-                  <input
-                    class="input"
-                    style={{ padding: "1px 6px", fontSize: "12px", width: "160px" }}
-                    value={aliasDraft}
-                    autoFocus
-                    onInput={(e) => setAliasDraft((e.target as HTMLInputElement).value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
+                      class="input"
+                      style={{ padding: "1px 6px", fontSize: "12px", width: "160px" }}
+                      value={aliasDraft}
+                      autoFocus
+                      onInput={(e) => setAliasDraft((e.target as HTMLInputElement).value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          onChangeAlias?.(run.run_key, aliasDraft.trim());
+                          setEditingAlias(null);
+                        } else if (e.key === "Escape") {
+                          setEditingAlias(null);
+                        }
+                      }}
+                      onBlur={() => {
                         onChangeAlias?.(run.run_key, aliasDraft.trim());
                         setEditingAlias(null);
-                      } else if (e.key === "Escape") {
-                        setEditingAlias(null);
-                      }
-                    }}
-                    onBlur={() => {
-                      onChangeAlias?.(run.run_key, aliasDraft.trim());
-                      setEditingAlias(null);
-                    }}
-                  />
-                ) : (
-                  <span
-                    class="stat-name"
-                    title={`${run.name} (${run.project}) — double-click to rename`}
-                    onDblClick={() => {
-                      if (readOnly || !onChangeAlias) return;
-                      setAliasDraft(label);
-                      setEditingAlias(run.run_key);
-                    }}
-                  >
-                    {label}
-                  </span>
-                )}
+                      }}
+                    />
+                  ) : (
+                    <span
+                      class="stat-name"
+                      title={`${run.name} (${run.project}) · ${run.source === "tfevents" ? "read from TensorBoard files" : "logged with the LogLog SDK"} — double-click to rename`}
+                      onDblClick={() => {
+                        if (readOnly || !onChangeAlias) return;
+                        setAliasDraft(label);
+                        setEditingAlias(run.run_key);
+                      }}
+                    >
+                      {label}
+                    </span>
+                  )}
 
-                <span class={`badge ${run.status === "running" ? "live" : ""}`}>
-                  {run.source === "tfevents" ? "tb" : "ll"}
-                  {run.status === "running" ? " · live" : ""}
-                </span>
+                  {run.status === "running" && (
+                    <span class="badge live" title="Still logging — values refresh automatically">
+                      live
+                    </span>
+                  )}
 
-                {(pct !== null || tokStr) && isSingleRun && (
-                  <span class="panel-sub" style={{ marginLeft: "4px" }}>
-                    {[pct !== null ? `${pct.toFixed(1)}%` : "", tokStr].filter(Boolean).join(" · ")}
-                  </span>
-                )}
-              </div>
-
-              <div class="stat-actions">
-                {canCompare && (
-                  <button
-                    class={`btn sm ${isPinned ? "active" : ""}`}
-                    title="Pin as Δ baseline"
-                    onClick={() => onPinBaseline(run.run_key)}
-                  >
-                    {isPinned ? "★ Δ Base" : "☆ Pin Δ"}
-                  </button>
-                )}
-                {!readOnly && onToggleHidden && canCompare && (
-                  <button
-                    class="btn sm"
-                    title={isHidden ? "Show run on charts" : "Hide run from charts"}
-                    onClick={() => onToggleHidden(run.run_key)}
-                  >
-                    {isHidden ? "Show" : "Hide"}
-                  </button>
-                )}
-                {!readOnly && onInspectRun && (
-                  <button
-                    class="btn sm"
-                    title="Inspect code diff, env & artifacts"
-                    onClick={() => onInspectRun(run.run_key)}
-                  >
-                    Inspect
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {!isSingleRun && (pct !== null || tokStr) && (
-              <div class="panel-sub" style={{ marginBottom: "6px", display: "flex", justifyContent: "space-between" }}>
-                <span>{pct !== null ? `${pct.toFixed(1)}% complete` : run.project}</span>
-                <span>{tokStr}</span>
-              </div>
-            )}
-
-            <div class={`stat-grid ${isSingleRun ? "ribbon" : ""}`}>
-              {view.kpiSlots.slice(0, view.compactKpis ? 3 : 6).map((slot) => (
-                <div key={slot.id}>
-                  <span class="stat-label">{slot.label}</span>
-                  <b>{formatSlotValue(run, slot)}</b>
+                  {(pct !== null || tokStr) && isSingleRun && (
+                    <span class="panel-sub" style={{ marginLeft: "4px" }}>
+                      {[pct !== null ? `${pct.toFixed(1)}%` : "", tokStr].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
                 </div>
-              ))}
-            </div>
 
-            {pct !== null && (
-              <div class="progress-bar">
-                <div class="progress-fill" style={{ width: `${Math.min(100, Math.max(0, pct))}%`, background: color }} />
+                <div class="stat-actions">
+                  {canCompare && (
+                    <button
+                      class={`btn sm ${isPinned ? "active" : ""}`}
+                      title={isPinned ? "Delta (Δ) panels compare every run against this one" : "Use as the baseline for delta (Δ) panels"}
+                      aria-pressed={isPinned}
+                      onClick={() => onPinBaseline(run.run_key)}
+                    >
+                      <Icon name={isPinned ? "starFilled" : "star"} size={12} />
+                      {isPinned ? "Baseline" : "Set baseline"}
+                    </button>
+                  )}
+                  {!readOnly && onToggleHidden && canCompare && (
+                    <button
+                      class="btn sm"
+                      title={isHidden ? "Show run on charts" : "Hide run from charts"}
+                      onClick={() => onToggleHidden(run.run_key)}
+                    >
+                      {isHidden ? "Show" : "Hide"}
+                    </button>
+                  )}
+                  {!readOnly && onInspectRun && (
+                    <button
+                      class="btn sm"
+                      title="Inspect code diff, env & artifacts"
+                      onClick={() => onInspectRun(run.run_key)}
+                    >
+                      Inspect
+                    </button>
+                  )}
+                </div>
               </div>
-            )}
-          </div>
-        );
-      })}
+
+              {!isSingleRun && (pct !== null || tokStr) && (
+                <div class="panel-sub" style={{ marginBottom: "6px", display: "flex", justifyContent: "space-between" }}>
+                  <span>{pct !== null ? `${pct.toFixed(1)}% complete` : run.project}</span>
+                  <span>{tokStr}</span>
+                </div>
+              )}
+
+              <div class={`stat-grid ${isSingleRun ? "ribbon" : ""}`}>
+                {view.kpiSlots.slice(0, view.compactKpis ? 3 : 6).map((slot) => (
+                  <div key={slot.id}>
+                    <span class="stat-label">{slot.label}</span>
+                    <b>{formatSlotValue(run, slot)}</b>
+                  </div>
+                ))}
+              </div>
+
+              {pct !== null && (
+                <div class="progress-bar">
+                  <div class="progress-fill" style={{ width: `${Math.min(100, Math.max(0, pct))}%`, background: color }} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

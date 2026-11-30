@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
-import { getRunColor } from "../lib/colors";
+import { getRunColor, getRunDash, toLightSeriesColor } from "../lib/colors";
+import { useResolvedTheme } from "../lib/useResolvedTheme";
+import { Menu, MenuItem, MenuLabel, MenuSegment, MenuSep } from "./Menu";
 import {
   applyEma,
   buildPublicationSvg,
@@ -9,9 +11,11 @@ import {
   computeMatchedDelta,
   evaluateMetricExpression,
   fmtValue,
-  fmtX,
   fmtXExact,
+  fmtXTicks,
+  fmtValueTicks,
   inferUnitForMetric,
+  isFractionData,
   niceLogSplits,
   type XYPoint,
 } from "../lib/math";
@@ -26,6 +30,8 @@ function getSyncGroup(key: string): uPlot.SyncPubSub {
   }
   return g;
 }
+
+const X_MODE_LABEL: Record<XMode, string> = { step: "step", tokens: "tokens", wall: "wall-clock", metric: "metric" };
 
 interface ComputedSeries {
   id: string;
@@ -269,6 +275,9 @@ export function MetricChart({
           : "auto";
   const showZeroLine = Boolean(panel.zeroLine || panel.kind === "delta");
 
+  // Follows OS light/dark changes while the setting is "system" (canvas colours are baked in).
+  const resolvedTheme = useResolvedTheme(view.theme);
+
   const runIndexMap = useMemo(() => {
     const m = new Map<string, number>();
     allRuns.forEach((r, idx) => m.set(r.run_key, idx));
@@ -312,6 +321,7 @@ export function MetricChart({
             label: `${displayName(r)} − ${baseName}`,
             subLabel: metric,
             color,
+            dash: getRunDash(idx),
             rawPts: deltaRaw,
             pts: smoothed,
             ...computeSeriesStats(smoothed),
@@ -336,6 +346,7 @@ export function MetricChart({
           label: displayName(r),
           subLabel: panel.expression,
           color,
+          dash: getRunDash(idx),
           rawPts,
           pts: smoothed,
           ...computeSeriesStats(smoothed),
@@ -373,7 +384,16 @@ export function MetricChart({
                   : displayName(r),
             subLabel: undefined,
             color,
-            dash: multiMetric && !singleRunMultiMetric ? dashPatterns[mIdx % dashPatterns.length] : undefined,
+            // Dash is the secondary encoding for whatever varies besides hue:
+            //  · several runs × several metrics → dash = metric (hue = run; past 8 runs hues repeat
+            //    with the same dash, so such panels should be split — there's no third channel);
+            //  · one run × several metrics → hue = metric, dash marks metrics 9+;
+            //  · several runs × one metric → hue = run, dash marks runs 9+.
+            dash: singleRunMultiMetric
+              ? getRunDash(mIdx)
+              : multiMetric
+                ? dashPatterns[mIdx % dashPatterns.length]
+                : getRunDash(idx),
             rawPts,
             pts: smoothed,
             ...computeSeriesStats(smoothed),
@@ -410,8 +430,12 @@ export function MetricChart({
     view.baselineRunKey,
     view.runAliases,
     view.runColors,
+    resolvedTheme, // run colours are stepped per (resolved) theme
     runIndexMap,
   ]);
+
+  // Percent axes: whether the data is a 0–1 fraction is a property of the data, not the ticks.
+  const pctFraction = useMemo(() => isFractionData(computedSeries), [computedSeries]);
 
   // Align into uPlot columnar arrays AND keep log-filtered sorted XY arrays per series for exact cursor sampling
   const aligned = useMemo(() => {
@@ -596,8 +620,9 @@ export function MetricChart({
           font: "11px ui-monospace, SFMono-Regular, Menlo, monospace",
           grid: { stroke: gridColor, width: 1, dash: [2, 3] },
           ticks: { stroke: borderColor, width: 1, size: 4 },
+          space: 64,
           splits: effectiveLogX ? (_u, _axisIdx, min, max) => niceLogSplits(min, max, 7) : undefined,
-          values: (_u, splits) => splits.map((v) => fmtX(v, effectiveXMode, effectiveXMetric)),
+          values: (_u, splits) => fmtXTicks(splits, effectiveXMode, effectiveXMetric),
         },
         {
           stroke: mutedColor,
@@ -606,12 +631,7 @@ export function MetricChart({
           grid: { stroke: gridColor, width: 1, dash: [2, 3] },
           ticks: { stroke: borderColor, width: 1, size: 4 },
           splits: effectiveLogY ? (_u, _axisIdx, min, max) => niceLogSplits(min, max, 6) : undefined,
-          values: (u, splits) => {
-            const minS = u.scales.y.min ?? 0;
-            const maxS = u.scales.y.max ?? 1;
-            const span = Math.abs(maxS - minS);
-            return splits.map((v) => fmtValue(v, effectiveUnit, true, span));
-          },
+          values: (_u, splits) => fmtValueTicks(splits, effectiveUnit, effectiveLogY, pctFraction),
         },
       ],
       series: uSeries,
@@ -732,7 +752,8 @@ export function MetricChart({
     effectiveUnit,
     showZeroLine,
     alertMarkers,
-    view.theme,
+    resolvedTheme,
+    pctFraction,
   ]);
 
   // Live hover-highlight of a curve when hovering its legend pill (instant redraw, preserves zoom!)
@@ -816,7 +837,10 @@ export function MetricChart({
       logY: effectiveLogY,
       unit: effectiveUnit,
       zeroLine: showZeroLine,
-      series: computedSeries.filter((s) => !mutedSeries[s.id]).map((s) => ({ label: s.label, color: s.color, pts: s.pts })),
+      // The SVG is always drawn on white: use the light-surface palette steps whatever the UI theme.
+      series: computedSeries
+        .filter((s) => !mutedSeries[s.id])
+        .map((s) => ({ label: s.label, color: toLightSeriesColor(s.color), pts: s.pts, dash: s.dash })),
     });
     downloadBlob(
       `${panel.title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.svg`,
@@ -852,10 +876,8 @@ export function MetricChart({
         ? panel.xMetricOverride || "__inherit__"
         : `__${panel.xModeOverride}__`;
 
-  const cycleWidth = () => {
-    const next: 4 | 6 | 12 = panel.colSpan === 12 ? 6 : panel.colSpan === 6 ? 4 : 12;
-    applyPatch({ colSpan: next });
-  };
+  const canCustomize = !readOnly && Boolean(onPatch || onUpdate);
+  const axesOverridden = xScaleDiffersFromGlobal || yScaleDiffersFromGlobal || xAxisDiffersFromGlobal;
 
   const toggleMute = (id: string, solo: boolean) => {
     if (solo && computedSeries.length > 1) {
@@ -908,135 +930,221 @@ export function MetricChart({
           {panel.subtitle && <div class="panel-sub">{panel.subtitle}</div>}
         </div>
 
+        {/* Minimal header: every option lives in a menu named after its contents. */}
         <div class="panel-tools">
           {isZoomed && (
-            <button class="btn xs primary" onClick={resetZoom} title="Reset zoom (or double-click chart)">
-              Reset Zoom
+            <button class="btn menu-trigger primary" onClick={resetZoom} title="Reset zoom (or double-click chart)">
+              Reset zoom
             </button>
           )}
-          <button class="btn xs" title="Export PNG" onClick={exportPng}>PNG</button>
-          <button class="btn xs" title="Export publication vector SVG" onClick={exportSvg}>SVG</button>
-          {!readOnly && (
-            <>
-              <button class="btn xs" title="Cycle panel width (Full / ½ / ⅓)" onClick={cycleWidth}>
-                {panel.colSpan === 12 ? "Full" : panel.colSpan === 6 ? "½" : "⅓"}
-              </button>
-              {onMove && (
+
+          {canCustomize && (
+            <Menu
+              label="Axes"
+              icon="axes"
+              title="Axes: X source, linear/log scales, axis limits"
+              indicator={axesOverridden}
+              width={268}
+            >
+              {(close) => (
                 <>
-                  <button class="btn xs" title="Move earlier" onClick={() => onMove(panel.id, -1)}>←</button>
-                  <button class="btn xs" title="Move later" onClick={() => onMove(panel.id, 1)}>→</button>
+                  <MenuLabel>X axis</MenuLabel>
+                  <select
+                    class="select full"
+                    aria-label="X-axis source for this panel"
+                    value={currentXSelectVal}
+                    onChange={(e) => handleQuickXAxisChange((e.target as HTMLSelectElement).value)}
+                  >
+                    <option value="__inherit__">
+                      Chart default ({view.xMode === "metric" && view.xMetric ? view.xMetric : X_MODE_LABEL[view.xMode]})
+                    </option>
+                    <option value="__step__">Step</option>
+                    <option value="__tokens__">Tokens</option>
+                    <option value="__wall__">Wall-clock hours</option>
+                    {availableMetrics.length > 0 && (
+                      <optgroup label="Another metric">
+                        {availableMetrics.map((m) => (
+                          <option key={m} value={m}>{m}</option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                  <MenuSegment
+                    label="X scale"
+                    value={effectiveLogX}
+                    options={[
+                      { value: false, label: "Linear" },
+                      { value: true, label: "Log" },
+                    ]}
+                    onChange={togglePanelLogX}
+                  />
+                  <MenuSegment
+                    label="Y scale"
+                    value={effectiveLogY}
+                    disabled={panel.kind === "delta"}
+                    title={panel.kind === "delta" ? "Delta panels contain negative values and always use a linear Y axis" : undefined}
+                    options={[
+                      { value: false, label: "Linear" },
+                      { value: true, label: "Log" },
+                    ]}
+                    onChange={togglePanelLogY}
+                  />
+                  <MenuSep />
+                  {axesOverridden && (
+                    <MenuItem
+                      onClick={() =>
+                        applyPatch({
+                          xModeOverride: "inherit",
+                          xMetricOverride: null,
+                          xScaleOverride: "inherit",
+                          yScale: "inherit",
+                        })
+                      }
+                    >
+                      Use chart defaults
+                    </MenuItem>
+                  )}
+                  {onEdit && (
+                    <MenuItem
+                      onClick={() => {
+                        close();
+                        onEdit(panel);
+                      }}
+                    >
+                      Axis limits & metrics…
+                    </MenuItem>
+                  )}
                 </>
               )}
-              {onEdit && (
-                <button class="btn xs" title="Edit Y-axis metrics, X-axis, limits & style" onClick={() => onEdit(panel)}>
-                  Edit Axes
-                </button>
+            </Menu>
+          )}
+
+          {canCustomize && (
+            <Menu
+              label={`Smooth ${effectiveSmooth.toFixed(2)}`}
+              title="EMA smoothing for this panel"
+              indicator={isSmoothOverridden}
+              width={240}
+            >
+              {() => (
+                <>
+                  <MenuLabel>EMA smoothing</MenuLabel>
+                  <div class="menu-slider">
+                    <input
+                      type="range"
+                      min="0"
+                      max="0.95"
+                      step="0.05"
+                      aria-label="EMA smoothing for this panel"
+                      value={effectiveSmooth}
+                      onInput={(e) => applyPatch({ smoothOverride: parseFloat((e.target as HTMLInputElement).value) })}
+                    />
+                    <span class="menu-slider-value">{effectiveSmooth.toFixed(2)}</span>
+                  </div>
+                  <div class="menu-note">
+                    {isSmoothOverridden
+                      ? `Overrides the chart default (${view.smoothAlpha.toFixed(2)}).`
+                      : "Following the chart default."}
+                  </div>
+                  {isSmoothOverridden && (
+                    <>
+                      <MenuSep />
+                      <MenuItem onClick={() => applyPatch({ smoothOverride: null })}>Use chart default</MenuItem>
+                    </>
+                  )}
+                </>
               )}
-              {onDuplicate && <button class="btn xs" title="Duplicate panel" onClick={() => onDuplicate(panel)}>Dup</button>}
-              {onDelete && <button class="btn xs danger" title="Remove panel" onClick={() => onDelete(panel.id)}>×</button>}
-            </>
+            </Menu>
+          )}
+
+          <Menu label="Export" icon="download" title="Export: PNG image or SVG vector" width={200}>
+            {(close) => (
+              <>
+                <MenuItem
+                  hint=".png"
+                  onClick={() => {
+                    close();
+                    exportPng();
+                  }}
+                >
+                  Image
+                </MenuItem>
+                <MenuItem
+                  hint=".svg"
+                  onClick={() => {
+                    close();
+                    exportSvg();
+                  }}
+                >
+                  Vector (publication)
+                </MenuItem>
+              </>
+            )}
+          </Menu>
+
+          {!readOnly && (onEdit || onPatch || onUpdate || onMove || onDuplicate || onDelete) && (
+            <Menu label="Panel" icon="panel" title="Panel: edit, width, reorder, duplicate, remove" width={236}>
+              {(close) => (
+                <>
+                  {onEdit && (
+                    <MenuItem
+                      onClick={() => {
+                        close();
+                        onEdit(panel);
+                      }}
+                    >
+                      Edit metrics & style…
+                    </MenuItem>
+                  )}
+                  {(onPatch || onUpdate) && (
+                    <MenuSegment
+                      label="Width"
+                      value={panel.colSpan}
+                      options={[
+                        { value: 12, label: "Full" },
+                        { value: 6, label: "½" },
+                        { value: 4, label: "⅓" },
+                      ]}
+                      onChange={(colSpan) => applyPatch({ colSpan })}
+                    />
+                  )}
+                  {onMove && (
+                    <>
+                      <MenuSep />
+                      <MenuItem onClick={() => onMove(panel.id, -1)}>Move earlier</MenuItem>
+                      <MenuItem onClick={() => onMove(panel.id, 1)}>Move later</MenuItem>
+                    </>
+                  )}
+                  {onDuplicate && (
+                    <MenuItem
+                      onClick={() => {
+                        close();
+                        onDuplicate(panel);
+                      }}
+                    >
+                      Duplicate
+                    </MenuItem>
+                  )}
+                  {onDelete && (
+                    <>
+                      <MenuSep />
+                      <MenuItem
+                        danger
+                        onClick={() => {
+                          close();
+                          onDelete(panel.id);
+                        }}
+                      >
+                        Remove panel
+                      </MenuItem>
+                    </>
+                  )}
+                </>
+              )}
+            </Menu>
           )}
         </div>
       </div>
-
-      {/* Row 2: Direct Per-Panel X-Axis, X Lin/Log, Y Lin/Log, and Smooth Controls */}
-      {!readOnly && (onPatch || onUpdate) && (
-        <div class="panel-controls-bar">
-          <div class="panel-axis-controls">
-            <select
-              class="select xs"
-              title="X-Axis source for this panel"
-              value={currentXSelectVal}
-              onChange={(e) => handleQuickXAxisChange((e.target as HTMLSelectElement).value)}
-              style={{ maxWidth: "170px" }}
-            >
-              <option value="__inherit__">X: Global ({view.xMode === "metric" && view.xMetric ? view.xMetric : view.xMode})</option>
-              <option value="__step__">X: Step</option>
-              <option value="__tokens__">X: Tokens</option>
-              <option value="__wall__">X: Wall Hours</option>
-              {availableMetrics.length > 0 && (
-                <optgroup label="Plot vs Metric">
-                  {availableMetrics.map((m) => (
-                    <option key={m} value={m}>X: {m}</option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-
-            <button
-              class={`btn xs ${xScaleDiffersFromGlobal ? "overridden" : ""}`}
-              title="Toggle this panel's X-axis between Linear and Log-10"
-              onClick={togglePanelLogX}
-            >
-              {effectiveLogX ? "X: Log" : "X: Lin"}
-            </button>
-
-            <button
-              class={`btn xs ${yScaleDiffersFromGlobal ? "overridden" : ""}`}
-              disabled={panel.kind === "delta"}
-              title={
-                panel.kind === "delta"
-                  ? "Delta panels contain negative values and use Linear Y"
-                  : "Toggle this panel's Y-axis between Linear and Log-10"
-              }
-              onClick={togglePanelLogY}
-            >
-              {effectiveLogY ? "Y: Log" : "Y: Lin"}
-            </button>
-
-            {(xScaleDiffersFromGlobal || yScaleDiffersFromGlobal || xAxisDiffersFromGlobal) && (
-              <button
-                class="btn xs"
-                title="Reset this panel's X/Y axes to inherit Global defaults"
-                onClick={() =>
-                  applyPatch({
-                    xModeOverride: "inherit",
-                    xMetricOverride: null,
-                    xScaleOverride: "inherit",
-                    yScale: "inherit",
-                  })
-                }
-              >
-                ↺ Axes
-              </button>
-            )}
-          </div>
-
-          <div class="panel-axis-controls">
-            <label
-              class={`slider-wrap ${isSmoothOverridden ? "overridden" : ""}`}
-              style={{ padding: "1px 7px", fontSize: "10.5px" }}
-              title={
-                isSmoothOverridden
-                  ? "Per-panel EMA smoothing override (click ↺ to inherit Global)"
-                  : "Drag to set EMA smoothing for THIS panel only"
-              }
-            >
-              <span>Smooth</span>
-              <input
-                type="range"
-                min="0"
-                max="0.95"
-                step="0.05"
-                value={effectiveSmooth}
-                onInput={(e) =>
-                  applyPatch({ smoothOverride: parseFloat((e.target as HTMLInputElement).value) })
-                }
-              />
-              <span>{effectiveSmooth.toFixed(2)}</span>
-            </label>
-            {isSmoothOverridden && (
-              <button
-                class="btn xs"
-                title="Reset smoothing to inherit Global slider"
-                onClick={() => applyPatch({ smoothOverride: null })}
-              >
-                ↺
-              </button>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* Row 3: Clear Top-Docked Legend (Exact Crosshair Values When Hovering Any Synced Chart, Latest When Idle) */}
       {computedSeries.length > 0 && (

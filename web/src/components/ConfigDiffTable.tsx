@@ -96,7 +96,7 @@ export function ConfigDiffTable({
                   const idx = Math.max(0, allRuns.findIndex((x) => x.run_key === r.run_key));
                   const color = getRunColor(r.run_key, idx, runColors);
                   return (
-                    <th key={r.run_key}>
+                    <th key={r.run_key} class="run-col">
                       <span style={{ color, marginRight: "5px" }}>●</span>
                       {runAliases[r.run_key] || r.name}
                     </th>

@@ -487,6 +487,163 @@ export function fmtValue(
   }
 }
 
+// --- Axis tick labels ---------------------------------------------------------
+// Ticks are formatted as a *set*: precision is chosen so every label is exact, which means
+// neighbouring ticks can never collapse to the same text (e.g. 1050/1100/1150 → "1.1K" ×3)
+// and evenly spaced ticks never look uneven (97.5% shown as "98%").
+
+/** Fewest decimals (≤ maxD) that represent every value exactly (to float noise). */
+export function exactDecimals(vals: number[], maxD = 6): number {
+  for (let d = 0; d < maxD; d++) {
+    const f = Math.pow(10, d);
+    const ok = vals.every((v) => {
+      if (!Number.isFinite(v)) return true;
+      const x = v * f;
+      return Math.abs(x - Math.round(x)) <= 1e-6 * Math.max(1, Math.abs(x));
+    });
+    if (ok) return d;
+  }
+  return maxD;
+}
+
+interface TickPart {
+  x: number;
+  suffix: string;
+  /** Pre-formatted label, used as-is (zero, exponentials). */
+  fixed?: string;
+}
+
+/**
+ * Formats a set of ticks. Each tick is mapped to a scaled number + suffix; ticks sharing a
+ * suffix share one decimal count. `strip` drops trailing zeros (log axes, x axes) instead of
+ * padding every label to the same width.
+ */
+function formatTickSet(splits: number[], toPart: (v: number) => TickPart, opts: { strip: boolean; maxD: number; prefix?: (v: number) => string }): string[] {
+  const parts = splits.map((v) => (Number.isFinite(v) ? toPart(v) : { x: NaN, suffix: "", fixed: "" }));
+  const decimalsBySuffix = new Map<string, number>();
+  for (const suffix of new Set(parts.filter((p) => p.fixed === undefined).map((p) => p.suffix))) {
+    const xs = parts.filter((p) => p.fixed === undefined && p.suffix === suffix).map((p) => p.x);
+    decimalsBySuffix.set(suffix, exactDecimals(xs, opts.maxD));
+  }
+  return parts.map((p, i) => {
+    if (p.fixed !== undefined) return p.fixed;
+    let txt = p.x.toFixed(decimalsBySuffix.get(p.suffix) ?? 0);
+    if (opts.strip && txt.includes(".")) txt = txt.replace(/0+$/, "").replace(/\.$/, "");
+    if (/^-0(\.0*)?$/.test(txt)) txt = txt.slice(1);
+    return `${opts.prefix ? opts.prefix(splits[i]) : ""}${txt}${p.suffix}`;
+  });
+}
+
+/** Mantissa-exact exponential labels for tiny values (6.0e-5, 1.25e-4). */
+function expTickParts(splits: number[], minDecimals: number): Map<number, string> {
+  const mant = splits.map((v) => (v === 0 || !Number.isFinite(v) ? 0 : v / Math.pow(10, Math.floor(Math.log10(Math.abs(v))))));
+  const d = Math.max(minDecimals, exactDecimals(mant, 3));
+  const out = new Map<number, string>();
+  splits.forEach((v) => {
+    if (v === 0 || !Number.isFinite(v)) return;
+    out.set(v, v.toExponential(d).replace("e-0", "e-").replace("e+0", "e+"));
+  });
+  return out;
+}
+
+function magnitudePart(v: number, units: [number, string][]): TickPart {
+  const abs = Math.abs(v);
+  for (const [scale, suffix] of units) {
+    if (abs >= scale) return { x: v / scale, suffix };
+  }
+  return { x: v, suffix: "" };
+}
+
+const SI_UNITS: [number, string][] = [
+  [1e12, "T"],
+  [1e9, "B"],
+  [1e6, "M"],
+  [1e3, "K"],
+];
+
+/** Plain numbers for small magnitudes, K/M/B/T for large, exponentials for tiny — all collision-free. */
+function numericTicks(splits: number[], strip: boolean, maxD: number, suffix = "", prefix?: (v: number) => string): string[] {
+  const finite = splits.filter((v) => Number.isFinite(v) && v !== 0);
+  const maxAbs = finite.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  const tiny = maxAbs > 0 && maxAbs < 1e-2;
+  const exps = tiny || strip ? expTickParts(splits.filter((v) => Math.abs(v) < 1e-2), strip ? 0 : 1) : new Map<number, string>();
+  return formatTickSet(
+    splits,
+    (v) => {
+      // Zero matches its neighbours' precision on linear axes ("0.0" beside "0.5"); bare elsewhere.
+      if (v === 0 && (strip || tiny || maxAbs >= 1e4)) return { x: 0, suffix: "", fixed: "0" };
+      if (exps.has(v)) return { x: v, suffix: "", fixed: `${prefix ? prefix(v) : ""}${exps.get(v)}${suffix}` };
+      if (maxAbs >= 1e4) {
+        const p = magnitudePart(v, SI_UNITS);
+        return { x: p.x, suffix: p.suffix + suffix };
+      }
+      return { x: v, suffix };
+    },
+    { strip, maxD, prefix }
+  );
+}
+
+/** X-axis tick labels (also used by the SVG exporter). */
+export function fmtXTicks(splits: number[], xMode: XMode, xMetric: string | null): string[] {
+  if (xMode === "step") {
+    const maxAbs = splits.reduce((m, v) => (Number.isFinite(v) ? Math.max(m, Math.abs(v)) : m), 0);
+    // Below 10K, "1,050" is as short as "1.05K" and needs no mental conversion.
+    if (maxAbs < 1e4) return formatTickSet(splits, (v) => ({ x: v, suffix: "" }), { strip: true, maxD: 2 }).map((t) => groupThousands(t));
+    return numericTicks(splits, true, 3);
+  }
+  if (xMode === "tokens") return numericTicks(splits, true, 3);
+  if (xMode === "wall") {
+    const maxH = splits.reduce((m, v) => (Number.isFinite(v) ? Math.max(m, Math.abs(v)) : m), 0);
+    const [scale, suffix] = maxH < 1 ? [1 / 60, "m"] : maxH < 48 ? [1, "h"] : [24, "d"];
+    return formatTickSet(splits, (v) => (v === 0 ? { x: 0, suffix: "", fixed: "0" } : { x: v / scale, suffix }), { strip: true, maxD: 2 });
+  }
+  if (xMetric && xMetric.includes("tokens")) return numericTicks(splits, true, 3);
+  return numericTicks(splits, true, 4);
+}
+
+function groupThousands(t: string): string {
+  const m = /^(-?)(\d+)(\..*)?$/.exec(t);
+  if (!m) return t;
+  return m[1] + m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (m[3] || "");
+}
+
+/** True when plotted values look like fractions (0–1) rather than percentages (0–100). */
+export function isFractionData(series: { pts: XYPoint[] }[]): boolean {
+  let max = 0;
+  for (const s of series) for (const p of s.pts) if (Number.isFinite(p.y)) max = Math.max(max, Math.abs(p.y));
+  return max <= 1.0001;
+}
+
+/**
+ * Y-axis tick labels for a panel's unit. `logScale` keeps multi-decade axes from padding
+ * "0.001 … 100.000". For percentages, `pctFraction` says whether the *data* is a 0–1 fraction;
+ * it must come from the data, not the ticks — a padded axis can tick past 1.0 (e.g. 1.025)
+ * while the data is still fractional.
+ */
+export function fmtValueTicks(
+  splits: number[],
+  unit: UnitFormat = "auto",
+  logScale = false,
+  pctFraction?: boolean
+): string[] {
+  const strip = logScale;
+  switch (unit) {
+    case "pct": {
+      const maxAbs = splits.reduce((m, v) => (Number.isFinite(v) ? Math.max(m, Math.abs(v)) : m), 0);
+      const k = (pctFraction ?? maxAbs <= 1.5) ? 100 : 1;
+      return formatTickSet(splits, (v) => ({ x: v * k, suffix: "%" }), { strip, maxD: 3 });
+    }
+    case "kps": {
+      const maxAbs = splits.reduce((m, v) => (Number.isFinite(v) ? Math.max(m, Math.abs(v)) : m), 0);
+      return formatTickSet(splits, (v) => (maxAbs >= 1000 ? { x: v / 1000, suffix: "K/s" } : { x: v, suffix: "/s" }), { strip, maxD: 2 });
+    }
+    case "delta":
+      return numericTicks(splits, strip, 4, "", (v) => (v > 0 ? "+" : ""));
+    default:
+      return numericTicks(splits, strip, 4);
+  }
+}
+
 /** Generate clean log10 tick splits that work for BOTH multi-decade AND narrow scaling-law spans (e.g. [2.4, 3.2]). */
 export function niceLogSplits(minV: number, maxV: number, maxTicks = 7): number[] {
   if (!Number.isFinite(minV) || !Number.isFinite(maxV) || minV <= 0 || maxV <= minV) {
@@ -556,7 +713,7 @@ export function buildPublicationSvg(params: {
   logY: boolean;
   unit: UnitFormat;
   zeroLine?: boolean;
-  series: { label: string; color: string; pts: XYPoint[] }[];
+  series: { label: string; color: string; pts: XYPoint[]; dash?: number[] }[];
   width?: number;
   height?: number;
 }): string {
@@ -617,16 +774,18 @@ export function buildPublicationSvg(params: {
   }
 
   // Grid & ticks
-  for (const xt of xTicks) {
+  const xLabels = fmtXTicks(xTicks, params.xMode, params.xMetric);
+  const yLabels = fmtValueTicks(yTicks, params.unit, params.logY, isFractionData(params.series));
+  xTicks.forEach((xt, i) => {
     const x = sx(xt);
     lines.push(`<line x1="${x.toFixed(1)}" y1="${M.top}" x2="${x.toFixed(1)}" y2="${M.top + ph}" stroke="#e5e9ee" stroke-dasharray="2,3" />`);
-    lines.push(`<text x="${x.toFixed(1)}" y="${M.top + ph + 16}" text-anchor="middle" font-size="10.5" fill="#59636e" font-family="ui-monospace,Menlo,monospace">${esc(fmtX(xt, params.xMode, params.xMetric))}</text>`);
-  }
-  for (const yt of yTicks) {
+    lines.push(`<text x="${x.toFixed(1)}" y="${M.top + ph + 16}" text-anchor="middle" font-size="10.5" fill="#59636e" font-family="ui-monospace,Menlo,monospace">${esc(xLabels[i])}</text>`);
+  });
+  yTicks.forEach((yt, i) => {
     const y = sy(yt);
     lines.push(`<line x1="${M.left}" y1="${y.toFixed(1)}" x2="${M.left + pw}" y2="${y.toFixed(1)}" stroke="#e5e9ee" stroke-dasharray="2,3" />`);
-    lines.push(`<text x="${M.left - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#59636e" font-family="ui-monospace,Menlo,monospace">${esc(fmtValue(yt, params.unit, true))}</text>`);
-  }
+    lines.push(`<text x="${M.left - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#59636e" font-family="ui-monospace,Menlo,monospace">${esc(yLabels[i])}</text>`);
+  });
   if (params.zeroLine && !params.logY && minY < 0 && maxY > 0) {
     const zy = sy(0);
     lines.push(`<line x1="${M.left}" y1="${zy.toFixed(1)}" x2="${M.left + pw}" y2="${zy.toFixed(1)}" stroke="#59636e" stroke-width="1.2" stroke-dasharray="5,3" />`);
@@ -639,7 +798,8 @@ export function buildPublicationSvg(params: {
   for (const s of filtered) {
     if (!s.pts.length) continue;
     const d = s.pts.map((p, i) => `${i === 0 ? "M" : "L"}${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ");
-    lines.push(`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />`);
+    const dash = s.dash?.length ? ` stroke-dasharray="${s.dash.join(",")}"` : "";
+    lines.push(`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2"${dash} stroke-linejoin="round" stroke-linecap="round" />`);
   }
 
   // Legend top-right
@@ -647,7 +807,8 @@ export function buildPublicationSvg(params: {
   for (const s of [...filtered].reverse()) {
     const estW = s.label.length * 6.8 + 22;
     lx -= estW;
-    lines.push(`<line x1="${lx}" y1="22" x2="${lx + 12}" y2="22" stroke="${s.color}" stroke-width="2.5" />`);
+    const dash = s.dash?.length ? ` stroke-dasharray="${s.dash.join(",")}"` : "";
+    lines.push(`<line x1="${lx}" y1="22" x2="${lx + 12}" y2="22" stroke="${s.color}" stroke-width="2.5"${dash} />`);
     lines.push(`<text x="${lx + 16}" y="25.5" font-size="10.5" fill="#1f2328">${esc(s.label)}</text>`);
   }
 

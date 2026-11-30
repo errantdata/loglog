@@ -186,7 +186,7 @@ export function ReportComposer({ runs, view, reports, onCreated }: ReportCompose
             {blocks.map((blk, idx) => (
               <div key={blk.id} class="explorer-group">
                 <div class="panel-head" style={{ marginBottom: blk.type === "markdown" ? "6px" : 0 }}>
-                  <div class="panel-title" style={{ fontSize: "12.5px" }}>
+                  <div class="panel-title" style={{ fontSize: "13px" }}>
                     <span class="badge">{blk.type}</span>
                     {blk.type === "panel" && <span>{blk.panel.title}</span>}
                     {blk.type === "kpi_strip" && <span>Pinned Run KPI Cards</span>}
