@@ -32,12 +32,12 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          enable-cache: false
 
       - name: Run Python lint and tests
         run: |
-          uv venv
-          uv pip install -e ".[dev]"
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e ".[dev]"
           .venv/bin/ruff check src tests
           .venv/bin/pytest -v
 
