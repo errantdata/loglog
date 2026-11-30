@@ -3,7 +3,7 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "loglog"
+name = "loglog-ml"
 version = "0.1.0"
 description = "Lightweight, local-first W&B drop-in & TensorBoard alternative for deep learning and LLM research."
 readme = "README.md"
@@ -28,6 +28,11 @@ dependencies = [
     "uvicorn[standard]>=0.30.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/errantdata/loglog"
+Repository = "https://github.com/errantdata/loglog"
+Issues = "https://github.com/errantdata/loglog/issues"
+
 [project.optional-dependencies]
 telemetry = [
     "psutil>=5.9.0",
@@ -42,7 +47,7 @@ dev = [
     "ruff>=0.6.0",
 ]
 all = [
-    "loglog[telemetry,parquet,dev]",
+    "loglog-ml[telemetry,parquet,dev]",
 ]
 
 [project.scripts]
@@ -50,6 +55,13 @@ loglog = "loglog.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/loglog"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/.loglog",
+    "/web/node_modules",
+    "/web/.vite",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

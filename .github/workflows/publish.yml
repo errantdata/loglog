@@ -1,0 +1,50 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build bundled frontend & offline report template
+        working-directory: web
+        run: |
+          rm -rf ../src/loglog/server/static/assets
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Python lint and tests
+        run: |
+          uv venv
+          uv pip install -e ".[dev]"
+          .venv/bin/ruff check src tests
+          .venv/bin/pytest -v
+
+      - name: Build sdist and wheel
+        run: uv build --out-dir dist
+
+      - name: Publish to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

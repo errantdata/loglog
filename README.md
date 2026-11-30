@@ -20,8 +20,14 @@
 ## Quickstart
 
 ```bash
-pip install -e .
+pip install loglog-ml
+# Optional GPU/CPU telemetry & Parquet export extras:
+pip install "loglog-ml[telemetry,parquet]"
+# Or install directly from GitHub:
+pip install git+https://github.com/errantdata/loglog.git
 ```
+
+The PyPI package name is `loglog-ml`, while the Python import (`import loglog`) and CLI (`loglog`) stay short and clean.
 
 ### Drop-In Python SDK
 
