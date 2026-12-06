@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
@@ -34,19 +37,102 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from loglog.server.app import create_app
+    from loglog.server.tunnel import ActiveTunnel, start_tunnel_async
 
     roots = _default_roots(args.paths)
-    app = create_app(roots=roots, state_dir=args.state_dir)
+    share = bool(args.share)
+
+    password = args.password or os.environ.get("LOGLOG_PASSWORD") or None
+    auth_token = args.auth_token or os.environ.get("LOGLOG_AUTH_TOKEN") or None
+
+    if args.no_auth and (password or auth_token):
+        print("Error: --no-auth cannot be combined with --password or --auth-token.", file=sys.stderr)
+        return 2
+
+    if share and not args.no_auth and not password and not auth_token:
+        auth_token = secrets.token_urlsafe(24)
+
+    if args.read_only:
+        read_only = True
+    elif args.allow_writes:
+        read_only = False
+    else:
+        read_only = share
+
+    if args.hide_code:
+        hide_code = True
+    elif args.expose_code:
+        hide_code = False
+    else:
+        hide_code = share
+
+    app = create_app(
+        roots=roots,
+        state_dir=args.state_dir,
+        auth_token=auth_token,
+        password=password,
+        read_only=read_only,
+        hide_code=hide_code,
+    )
     url = f"http://{args.host}:{args.port}"
     print(f"LogLog serving {len(roots)} path(s) on {url}")
     for r in roots:
         print(f"  - {r}")
+
+    if not share:
+        if auth_token:
+            print(f"  Auth:       Token-protected -> {url}/?token={auth_token}")
+        elif password:
+            print("  Auth:       Password-protected (unlock prompt in browser)")
+        flags = []
+        if read_only:
+            flags.append("read-only")
+        if hide_code:
+            flags.append("code & paths hidden")
+        if flags:
+            print(f"  Safeguards: {' · '.join(flags)}")
+
     if args.open:
+        open_url = f"{url}/?token={auth_token}" if auth_token else url
         try:
-            webbrowser.open(url)
+            webbrowser.open(open_url)
         except Exception:
             pass
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning" if args.quiet else "info")
+
+    stop_event = threading.Event()
+    tunnel_holder: list[ActiveTunnel] = []
+
+    def _cleanup_tunnels() -> None:
+        stop_event.set()
+        for t in list(tunnel_holder):
+            t.stop()
+
+    atexit.register(_cleanup_tunnels)
+
+    if share:
+        print(f"Opening public HTTPS share tunnel ({args.tunnel})...", flush=True)
+        start_tunnel_async(
+            host=args.host,
+            port=args.port,
+            provider=args.tunnel,
+            auth_token=auth_token,
+            password_set=bool(password),
+            read_only=read_only,
+            hide_code=hide_code,
+            stop_event=stop_event,
+            tunnel_holder=tunnel_holder,
+        )
+
+    try:
+        uvicorn.run(
+            app,
+            host=args.host,
+            port=args.port,
+            log_level="warning" if args.quiet else "info",
+            proxy_headers=share or bool(auth_token or password),
+        )
+    finally:
+        _cleanup_tunnels()
     return 0
 
 
@@ -177,6 +263,54 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--state-dir", default=None, help="Directory for SQLite index and frozen reports")
     p_serve.add_argument("--open", action="store_true", help="Open browser automatically")
     p_serve.add_argument("-q", "--quiet", action="store_true", help="Reduce uvicorn access logs")
+    p_serve.add_argument(
+        "--share",
+        action="store_true",
+        help="Expose dashboard via a free, zero-account HTTPS tunnel (defaults to token auth, --read-only, --hide-code)",
+    )
+    p_serve.add_argument(
+        "--tunnel",
+        choices=["auto", "cloudflare", "ssh"],
+        default="auto",
+        help="Tunnel provider for --share (default: auto = cloudflared, fallback ssh/localhost.run)",
+    )
+    p_serve.add_argument(
+        "--password",
+        default=None,
+        help="Require a password to view the dashboard (or set LOGLOG_PASSWORD)",
+    )
+    p_serve.add_argument(
+        "--auth-token",
+        default=None,
+        help="Require a specific access token (or set LOGLOG_AUTH_TOKEN)",
+    )
+    p_serve.add_argument(
+        "--no-auth",
+        action="store_true",
+        help="Disable automatic access token when using --share (public unauthenticated access)",
+    )
+    ro_grp = p_serve.add_mutually_exclusive_group()
+    ro_grp.add_argument(
+        "--read-only",
+        action="store_true",
+        help="Disable mutating endpoints (save/delete views, freeze reports); default ON with --share",
+    )
+    ro_grp.add_argument(
+        "--allow-writes",
+        action="store_true",
+        help="Allow saving views and freezing reports even when --share is enabled",
+    )
+    code_grp = p_serve.add_mutually_exclusive_group()
+    code_grp.add_argument(
+        "--hide-code",
+        action="store_true",
+        help="Hide code.patch, env.txt, git metadata, and host paths; default ON with --share",
+    )
+    code_grp.add_argument(
+        "--expose-code",
+        action="store_true",
+        help="Expose code diffs, env.txt, and host paths even when --share is enabled",
+    )
     p_serve.set_defaults(func=_cmd_serve)
 
     # run

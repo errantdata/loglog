@@ -16,6 +16,7 @@ import {
   fetchRuns,
   fetchScalars,
   fetchViews,
+  logoutApi,
   saveViewApi,
 } from "./lib/api";
 import { getRunColor } from "./lib/colors";
@@ -32,6 +33,7 @@ import type {
   RunMeta,
   SavedView,
   ScalarTuple,
+  ServerPolicy,
   XMode,
 } from "./lib/types";
 
@@ -43,6 +45,11 @@ export function App() {
   const [runs, setRuns] = useState<RunMeta[]>([]);
   const [metrics, setMetrics] = useState<string[]>([]);
   const [roots, setRoots] = useState<string[]>([]);
+  const [serverPolicy, setServerPolicy] = useState<ServerPolicy>({
+    read_only: false,
+    hide_code: false,
+    auth_enabled: false,
+  });
   const [scalars, setScalars] = useState<Record<string, Record<string, ScalarTuple[]>>>({});
   const [alerts, setAlerts] = useState<Record<string, AlertItem[]>>({});
   const [configDiff, setConfigDiff] = useState<ConfigDiffResponse | null>(null);
@@ -98,6 +105,9 @@ export function App() {
       setRuns(runsRes.runs);
       setMetrics(runsRes.metrics);
       setRoots(runsRes.roots);
+      if (runsRes.server) {
+        setServerPolicy(runsRes.server);
+      }
       setScalars(scalRes.scalars);
       setAlerts(scalRes.alerts || {});
       setLastUpdated(scalRes.ts || runsRes.ts);
@@ -353,7 +363,14 @@ export function App() {
             <div class="brand">
               <LogLogLogo size={30} />
               <div class="brand-text">
-                <h1>LogLog</h1>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                  <h1>LogLog</h1>
+                  {serverPolicy.read_only && (
+                    <span class="badge" title="Shared read-only mode — local layout tweaks stay in your browser">
+                      read-only
+                    </span>
+                  )}
+                </div>
                 <div class={`status-sub ${error ? "error" : ""}`}>{statusLine}</div>
                 <div class="status-sub root" title={roots.join(", ")}>
                   {shortRoot}
@@ -642,7 +659,9 @@ export function App() {
                   ))}
                 </select>
                 <div class="sidebar-btn-grid">
-                  <button class="btn" onClick={handleSaveNamedView}>Save View</button>
+                  {!serverPolicy.read_only && (
+                    <button class="btn" onClick={handleSaveNamedView}>Save View</button>
+                  )}
                   <button
                     class="btn"
                     onClick={() => {
@@ -656,14 +675,14 @@ export function App() {
                   <button class="btn" onClick={handleExportViewJson}>Export JSON</button>
                   <button class="btn" onClick={handleImportViewJson}>Import JSON</button>
                 </div>
-                {activeViewId && (
+                {activeViewId && !serverPolicy.read_only && (
                   <button class="btn danger block" onClick={handleDeleteView}>
                     Delete Selected View
                   </button>
                 )}
                 <button class="btn block" onClick={() => setTab("reports")}>
                   <Icon name="reports" size={14} />
-                  Freeze Shareable Report
+                  {serverPolicy.read_only ? "View Frozen Reports" : "Freeze Shareable Report"}
                 </button>
               </SidebarSection>
             </div>
@@ -703,6 +722,16 @@ export function App() {
                 >
                   <Icon name={currentView.theme === "dark" ? "moon" : currentView.theme === "light" ? "sun" : "contrast"} size={15} />
                 </button>
+                {serverPolicy.auth_enabled && (
+                  <button
+                    class="btn icon ghost"
+                    title="Lock session (sign out)"
+                    aria-label="Lock session"
+                    onClick={() => logoutApi()}
+                  >
+                    <Icon name="lock" size={15} />
+                  </button>
+                )}
               </div>
             </div>
           </>
@@ -907,7 +936,11 @@ export function App() {
         )}
 
         {tab === "inspect" && (
-          <CodeArtifactInspector runs={matchingRuns} initialRunKey={inspectRunKey} />
+          <CodeArtifactInspector
+            runs={matchingRuns}
+            initialRunKey={inspectRunKey}
+            hideCode={serverPolicy.hide_code}
+          />
         )}
 
         {tab === "reports" && (
@@ -915,6 +948,7 @@ export function App() {
             runs={runs}
             view={currentView}
             reports={reports}
+            readOnly={serverPolicy.read_only}
             onCreated={(rep) => setReports((prev) => [rep, ...prev.filter((r) => r.hash !== rep.hash)])}
           />
         )}

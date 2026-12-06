@@ -175,6 +175,31 @@ loglog freeze ./.loglog ./tb_logs \
 
 ---
 
+## Live Remote Sharing (`loglog serve --share`)
+
+Need to monitor a live training run from your phone, laptop, or share it with collaborators outside your network — with **zero accounts, zero VPN/Tailscale, and zero setup for viewers**?
+
+```bash
+loglog serve ./.loglog ./tb_logs --share
+```
+
+By default, `--share` keeps your local server bound to `127.0.0.1` and opens a free, accountless HTTPS tunnel (**Cloudflare Quick Tunnel** via `cloudflared`, auto-cached once on first use, with automatic fallback to an accountless **SSH reverse tunnel** via `localhost.run` using `--tunnel ssh`):
+
+- **One-click token protection (default):** Automatically generates a high-entropy URL token (`https://<random>.trycloudflare.com/?token=...`). Opening the link exchanges the token for a signed `HttpOnly` cookie and immediately strips `?token=` from the browser URL bar and history.
+- **Optional password lock:** Pass `--password "my-passphrase"` (or `LOGLOG_PASSWORD`) to show a clean browser unlock screen with no token in the URL (with built-in brute-force rate limiting).
+- **Safe-by-default privacy:** Automatically enables **`--read-only`** (disables saving/deleting views and creating reports) and **`--hide-code`** (redacts `code.patch`, `env.txt`, git metadata, host info, and local filesystem paths). Override individually with `--allow-writes` or `--expose-code`.
+- **Standalone auth without tunneling:** `--password`, `--auth-token`, `--read-only`, and `--hide-code` also work directly on LAN/VPS deployments (`loglog serve --host 0.0.0.0 --password ...`).
+
+```bash
+# Password-protected share using SSH reverse tunnel (zero extra binary needed)
+loglog serve ./.loglog --share --tunnel ssh --password "scaling-team"
+
+# Share live runs including code diffs
+loglog serve ./.loglog --share --expose-code
+```
+
+---
+
 ## W&B Drop-In SDK Reference
 
 ### Supported APIs
@@ -220,14 +245,19 @@ LogLog honors both `LOGLOG_*` and standard `WANDB_*` environment variables (`LOG
 | `LOGLOG_SAVE_UNTRACKED` | — | Set to `1` to include untracked source files in `code.patch` |
 | `LOGLOG_PARQUET` | — | Set to `1` to compact `metrics.jsonl` into `metrics.parquet` on `finish()` (requires `loglog-ml[parquet]`) |
 | `LOGLOG_BLOB_MAX_MB` | — | Size threshold for 2-tier artifact blobs vs. manifests (default: `50`) |
+| `LOGLOG_PASSWORD` | — | Default access password for `loglog serve` |
+| `LOGLOG_AUTH_TOKEN` | — | Default access token for `loglog serve` |
+| `LOGLOG_CACHE_DIR` | `XDG_CACHE_HOME` | Cache directory for auto-downloaded helper binaries such as `cloudflared` |
 
 ---
 
 ## CLI Reference
 
 ```bash
-# Start the local web dashboard (supports multiple .loglog and tfevents roots)
-loglog serve [PATHS...] [--host 127.0.0.1] [-p 6060] [--state-dir DIR] [--open] [-q]
+# Start the local web dashboard (supports multiple .loglog and tfevents roots, plus optional live HTTPS sharing)
+loglog serve [PATHS...] [--host 127.0.0.1] [-p 6060] [--state-dir DIR] [--open] [-q] \
+  [--share] [--tunnel auto|cloudflare|ssh] [--password PW | --auth-token TOK | --no-auth] \
+  [--read-only | --allow-writes] [--hide-code | --expose-code]
 
 # Launch a training command with LogLog env vars and optional `import wandb` shim
 loglog run [--shim-wandb] [--project P] [--name N] [--group G] [--dir D] [--telemetry] [--save-untracked] -- <COMMAND...>

@@ -251,9 +251,10 @@ function InspectorIntro({
 interface CodeArtifactInspectorProps {
   runs: RunMeta[];
   initialRunKey: string | null;
+  hideCode?: boolean;
 }
 
-export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspectorProps) {
+export function CodeArtifactInspector({ runs, initialRunKey, hideCode = false }: CodeArtifactInspectorProps) {
   const [runA, setRunA] = useState<string>(initialRunKey || runs[0]?.run_key || "");
   const [runB, setRunB] = useState<string>("");
   const [subTab, setSubTab] = useState<InspectorTab>("code");
@@ -318,14 +319,20 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
 
   const runMeta = runs.find((r) => r.run_key === runA);
   const loaded = !loading;
+  const codeHidden = Boolean(hideCode || codeDiff?.hidden || details?.hidden_code);
+  const hiddenNote =
+    codeDiff?.message ||
+    details?.hidden_message ||
+    "Code & environment inspection is hidden in shared mode (restart with --expose-code to enable).";
   const diffBody = stripSnapshotHeader(codeDiff?.diff || "");
   const recorded: Record<InspectorTab, boolean> = {
-    code: Boolean(diffBody.trim() || codeDiff?.git_a?.commit),
+    code: Boolean(!codeHidden && (diffBody.trim() || codeDiff?.git_a?.commit)),
     artifacts: Boolean(details?.artifacts.length),
     media: Boolean(details?.media.length),
-    env: Boolean(details?.env?.trim()),
+    env: Boolean(!codeHidden && details?.env?.trim()),
   };
-  const nothingRecorded = loaded && !runB && !showTabs && !recorded.code && !recorded.artifacts && !recorded.media;
+  const nothingRecorded =
+    loaded && !codeHidden && !runB && !showTabs && !recorded.code && !recorded.artifacts && !recorded.media;
   const cleanCommit = !runB && !diffBody.trim() && codeDiff?.git_a?.commit ? String(codeDiff.git_a.commit).slice(0, 10) : null;
 
   return (
@@ -386,25 +393,36 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
 
         {loaded && !nothingRecorded && subTab === "code" && (
           <div>
-            {codeDiff?.git_a?.commit && (
-              <div class="panel-sub" style={{ marginBottom: "8px", display: "flex", flexWrap: "wrap", gap: "10px" }}>
-                <span>Run A commit: <b>{String(codeDiff.git_a.commit).slice(0, 10)}</b> ({codeDiff.git_a.branch || "detached"}) {codeDiff.git_a.dirty ? "· dirty" : "· clean"}</span>
-                {codeDiff.git_b?.commit && (
-                  <span>Run B commit: <b>{String(codeDiff.git_b.commit).slice(0, 10)}</b> ({codeDiff.git_b.branch || "detached"})</span>
-                )}
-              </div>
-            )}
-            {diffBody.trim() ? (
-              <CodeDiffView diffText={diffBody} />
-            ) : runB ? (
+            {codeHidden ? (
               <div class="inspector-empty">
-                <div class="inspector-empty-what">No differences between the two runs' code snapshots.</div>
+                <div class="inspector-empty-what">{hiddenNote}</div>
+                <div class="inspector-empty-how">
+                  <span>Artifacts and logged Tables &amp; Media remain viewable using the tabs above.</span>
+                </div>
               </div>
             ) : (
-              <TabEmpty
-                tab="code"
-                note={cleanCommit ? `Working tree was clean at ${cleanCommit} — no uncommitted changes to show.` : undefined}
-              />
+              <>
+                {codeDiff?.git_a?.commit && (
+                  <div class="panel-sub" style={{ marginBottom: "8px", display: "flex", flexWrap: "wrap", gap: "10px" }}>
+                    <span>Run A commit: <b>{String(codeDiff.git_a.commit).slice(0, 10)}</b> ({codeDiff.git_a.branch || "detached"}) {codeDiff.git_a.dirty ? "· dirty" : "· clean"}</span>
+                    {codeDiff.git_b?.commit && (
+                      <span>Run B commit: <b>{String(codeDiff.git_b.commit).slice(0, 10)}</b> ({codeDiff.git_b.branch || "detached"})</span>
+                    )}
+                  </div>
+                )}
+                {diffBody.trim() ? (
+                  <CodeDiffView diffText={diffBody} />
+                ) : runB ? (
+                  <div class="inspector-empty">
+                    <div class="inspector-empty-what">No differences between the two runs' code snapshots.</div>
+                  </div>
+                ) : (
+                  <TabEmpty
+                    tab="code"
+                    note={cleanCommit ? `Working tree was clean at ${cleanCommit} — no uncommitted changes to show.` : undefined}
+                  />
+                )}
+              </>
             )}
           </div>
         )}
@@ -499,22 +517,30 @@ export function CodeArtifactInspector({ runs, initialRunKey }: CodeArtifactInspe
 
         {loaded && !nothingRecorded && subTab === "env" && (
           <div>
-            {details?.env?.trim() && (
-              <div class="controls" style={{ marginBottom: "8px" }}>
-                <input
-                  class="input"
-                  placeholder="Filter packages (e.g. torch, triton)..."
-                  value={envFilter}
-                  onInput={(e) => setEnvFilter((e.target as HTMLInputElement).value)}
-                />
+            {codeHidden ? (
+              <div class="inspector-empty">
+                <div class="inspector-empty-what">{hiddenNote}</div>
               </div>
-            )}
-            {details?.env?.trim() ? (
-              <pre class="code-diff" style={{ padding: "10px" }}>
-                {filteredEnv || `No packages match “${envFilter}”.`}
-              </pre>
             ) : (
-              <TabEmpty tab="env" />
+              <>
+                {details?.env?.trim() && (
+                  <div class="controls" style={{ marginBottom: "8px" }}>
+                    <input
+                      class="input"
+                      placeholder="Filter packages (e.g. torch, triton)..."
+                      value={envFilter}
+                      onInput={(e) => setEnvFilter((e.target as HTMLInputElement).value)}
+                    />
+                  </div>
+                )}
+                {details?.env?.trim() ? (
+                  <pre class="code-diff" style={{ padding: "10px" }}>
+                    {filteredEnv || `No packages match “${envFilter}”.`}
+                  </pre>
+                ) : (
+                  <TabEmpty tab="env" />
+                )}
+              </>
             )}
           </div>
         )}

@@ -18,7 +18,8 @@ export type IconName =
   | "starFilled"
   | "moon"
   | "sun"
-  | "contrast";
+  | "contrast"
+  | "lock";
 
 const PATHS: Record<IconName, JSX.Element> = {
   charts: (
@@ -101,6 +102,12 @@ const PATHS: Record<IconName, JSX.Element> = {
     <>
       <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
       <path d="M9.5 4.5v15" />
+    </>
+  ),
+  lock: (
+    <>
+      <rect x="5" y="11" width="14" height="9.5" rx="2" />
+      <path d="M8 11V7.8a4 4 0 0 1 8 0V11" />
     </>
   ),
 };

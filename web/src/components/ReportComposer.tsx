@@ -8,9 +8,10 @@ interface ReportComposerProps {
   view: DashboardViewConfig;
   reports: FrozenReportSummary[];
   onCreated: (report: FrozenReportSummary) => void;
+  readOnly?: boolean;
 }
 
-export function ReportComposer({ runs, view, reports, onCreated }: ReportComposerProps) {
+export function ReportComposer({ runs, view, reports, onCreated, readOnly = false }: ReportComposerProps) {
   const [title, setTitle] = useState("Experiment Scaling Report");
   const [description, setDescription] = useState("");
   const [selectedRuns, setSelectedRuns] = useState<string[]>(
@@ -90,6 +91,18 @@ export function ReportComposer({ runs, view, reports, onCreated }: ReportCompose
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+      {readOnly ? (
+        <div class="panel">
+          <div class="panel-head" style={{ marginBottom: 0 }}>
+            <div class="panel-title-wrap">
+              <div class="panel-title">Frozen Snapshot Reports</div>
+              <div class="panel-sub">
+                Read-only shared mode — creating new snapshots is disabled (restart with <code>--allow-writes</code> to enable). Existing frozen reports can still be opened or downloaded below.
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title-wrap">
@@ -234,6 +247,7 @@ export function ReportComposer({ runs, view, reports, onCreated }: ReportCompose
           </div>
         </div>
       </div>
+      )}
 
       {/* Existing frozen reports */}
       <div class="panel">

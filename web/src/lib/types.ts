@@ -113,16 +113,24 @@ export interface ConfigDiffResponse {
   identical_hidden: number;
 }
 
+export interface ServerPolicy {
+  read_only: boolean;
+  hide_code: boolean;
+  auth_enabled: boolean;
+}
+
 export interface CodeDiffResponse {
   run_a: string;
-  name_a: string;
+  name_a?: string;
   git_a: Record<string, any>;
   run_b?: string;
   name_b?: string;
   git_b?: Record<string, any>;
-  patch_a: string;
+  patch_a?: string;
   patch_b?: string;
   diff: string;
+  hidden?: boolean;
+  message?: string;
 }
 
 export interface RunDetailsResponse {
@@ -132,6 +140,8 @@ export interface RunDetailsResponse {
   alerts: AlertItem[];
   env: string;
   code_patch: string;
+  hidden_code?: boolean;
+  hidden_message?: string;
 }
 
 export type ReportBlock =

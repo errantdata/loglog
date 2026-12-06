@@ -10,10 +10,17 @@ import type {
   RunMeta,
   SavedView,
   ScalarTuple,
+  ServerPolicy,
 } from "./types";
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, init);
+  if (resp.status === 401) {
+    if (typeof window !== "undefined") {
+      window.location.reload();
+    }
+    throw new Error("401: Authentication required");
+  }
   if (!resp.ok) {
     const txt = await resp.text().catch(() => resp.statusText);
     throw new Error(`${resp.status}: ${txt}`);
@@ -21,11 +28,19 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return resp.json() as Promise<T>;
 }
 
+export async function logoutApi(): Promise<void> {
+  await fetch("/api/auth/logout", { method: "POST" });
+  if (typeof window !== "undefined") {
+    window.location.reload();
+  }
+}
+
 export async function fetchRuns(refresh = true): Promise<{
   ts: number;
   roots: string[];
   runs: RunMeta[];
   metrics: string[];
+  server?: ServerPolicy;
 }> {
   return jsonFetch(`/api/runs?refresh=${refresh ? "true" : "false"}`);
 }
