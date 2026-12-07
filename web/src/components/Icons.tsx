@@ -19,7 +19,9 @@ export type IconName =
   | "moon"
   | "sun"
   | "contrast"
-  | "lock";
+  | "lock"
+  | "menu"
+  | "close";
 
 const PATHS: Record<IconName, JSX.Element> = {
   charts: (
@@ -110,6 +112,8 @@ const PATHS: Record<IconName, JSX.Element> = {
       <path d="M8 11V7.8a4 4 0 0 1 8 0V11" />
     </>
   ),
+  menu: <path d="M4 7h16M4 12h16M4 17h16" />,
+  close: <path d="M6 6l12 12M18 6L6 18" />,
 };
 
 export function Icon({ name, size = 16, class: cls }: { name: IconName; size?: number; class?: string }) {

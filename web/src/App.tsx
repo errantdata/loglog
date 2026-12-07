@@ -338,28 +338,134 @@ export function App() {
     ? "Connection error"
     : `${runs.length} ${runs.length === 1 ? "run" : "runs"} · ${metrics.length} ${metrics.length === 1 ? "metric" : "metrics"}`;
 
-  const railButtons: { key: TabKey; icon: IconName; label: string }[] = [
-    { key: "charts", icon: "charts", label: "Charts" },
-    { key: "config", icon: "config", label: "Config Diff" },
-    { key: "inspect", icon: "code", label: "Code & Artifacts" },
-    { key: "reports", icon: "reports", label: "Frozen Reports" },
+  const railButtons: { key: TabKey; icon: IconName; label: string; shortLabel: string }[] = [
+    { key: "charts", icon: "charts", label: "Charts", shortLabel: "Charts" },
+    { key: "config", icon: "config", label: "Config Diff", shortLabel: "Config" },
+    { key: "inspect", icon: "code", label: "Code & Artifacts", shortLabel: "Code" },
+    { key: "reports", icon: "reports", label: "Frozen Reports", shortLabel: "Reports" },
   ];
+
+  const isCollapsedDesktop = !sidebar.isMobile && sidebar.collapsed;
+  const selectTab = (next: TabKey) => {
+    setTab(next);
+    if (sidebar.isMobile) sidebar.setMobileOpen(false);
+  };
+  const openAddPanel = () => {
+    setEditingPanel("new");
+    if (sidebar.isMobile) sidebar.setMobileOpen(false);
+  };
 
   return (
     <div
-      class={`app-shell ${sidebar.resizing ? "resizing" : ""}`}
+      class={`app-shell ${sidebar.resizing ? "resizing" : ""} ${sidebar.isMobile ? "is-mobile" : ""}`}
       style={{
         "--sidebar-w": `${sidebar.effectiveWidth}px`,
         "--sidebar-base-w": `${SIDEBAR_BASE_W}px`,
         "--sidebar-scale": String(sidebar.scale),
       }}
     >
+      {/* Mobile sticky header bar + backdrop when off-canvas drawer is open */}
+      {sidebar.isMobile && (
+        <header class="mobile-topbar">
+          <div class="mobile-topbar-row">
+            <button
+              type="button"
+              class="btn icon ghost"
+              aria-label="Open controls & runs"
+              aria-expanded={sidebar.mobileOpen}
+              onClick={() => sidebar.setMobileOpen(true)}
+            >
+              <Icon name="menu" size={18} />
+            </button>
+            <div class="mobile-brand">
+              <LogLogLogo size={24} />
+              <div class="mobile-brand-text">
+                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                  <span class="mobile-brand-name">LogLog</span>
+                  {serverPolicy.read_only && <span class="badge">read-only</span>}
+                </div>
+                <span class={`status-sub ${error ? "error" : ""}`}>{statusLine}</span>
+              </div>
+            </div>
+            <div class="mobile-topbar-actions">
+              <button
+                type="button"
+                class="btn icon ghost"
+                aria-label="Add chart panel"
+                title="Add chart panel"
+                onClick={openAddPanel}
+              >
+                <Icon name="plus" size={16} />
+              </button>
+              <button
+                type="button"
+                class="btn icon ghost"
+                aria-label="Refresh now"
+                title="Refresh now"
+                onClick={refreshData}
+              >
+                <Icon name="refresh" size={15} />
+              </button>
+              <button
+                type="button"
+                class="btn icon ghost"
+                aria-label="Cycle theme"
+                title={`Theme: ${currentView.theme}`}
+                onClick={() => {
+                  const next = currentView.theme === "dark" ? "light" : currentView.theme === "light" ? "system" : "dark";
+                  updateView({ theme: next });
+                }}
+              >
+                <Icon name={currentView.theme === "dark" ? "moon" : currentView.theme === "light" ? "sun" : "contrast"} size={15} />
+              </button>
+              {serverPolicy.auth_enabled && (
+                <button
+                  type="button"
+                  class="btn icon ghost"
+                  aria-label="Lock session"
+                  title="Lock session (sign out)"
+                  onClick={() => logoutApi()}
+                >
+                  <Icon name="lock" size={15} />
+                </button>
+              )}
+            </div>
+          </div>
+          <nav class="mobile-tabs" aria-label="Primary views">
+            {railButtons.map((b) => (
+              <button
+                key={b.key}
+                type="button"
+                class={`mobile-tab-btn ${tab === b.key ? "active" : ""}`}
+                onClick={() => setTab(b.key)}
+              >
+                <Icon name={b.icon} size={14} />
+                <span>{b.shortLabel}</span>
+              </button>
+            ))}
+          </nav>
+        </header>
+      )}
+
+      {sidebar.isMobile && sidebar.mobileOpen && (
+        <div
+          class="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => sidebar.setMobileOpen(false)}
+        />
+      )}
+
       {/* ================================================================= */}
-      {/* FIXED, RESIZABLE LEFT SIDEBAR (never moves while scrolling charts) */}
+      {/* FIXED, RESIZABLE LEFT SIDEBAR (desktop) / OFF-CANVAS DRAWER (mobile) */}
       {/* ================================================================= */}
-      <aside class={`sidebar ${sidebar.collapsed ? "collapsed" : ""}`}>
+      <aside
+        class={`sidebar ${isCollapsedDesktop ? "collapsed" : ""} ${
+          sidebar.isMobile ? (sidebar.mobileOpen ? "mobile-drawer open" : "mobile-drawer") : ""
+        }`}
+        aria-hidden={sidebar.isMobile && !sidebar.mobileOpen ? true : undefined}
+      >
         <div class="sidebar-head">
-          {!sidebar.collapsed && (
+          {!isCollapsedDesktop && (
             <div class="brand">
               <LogLogLogo size={30} />
               <div class="brand-text">
@@ -378,17 +484,28 @@ export function App() {
               </div>
             </div>
           )}
-          <button
-            class="btn icon ghost"
-            title={sidebar.collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-label={sidebar.collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            onClick={() => sidebar.setCollapsed(!sidebar.collapsed)}
-          >
-            <Icon name="sidebar" />
-          </button>
+          {sidebar.isMobile ? (
+            <button
+              class="btn icon ghost"
+              title="Close menu"
+              aria-label="Close menu"
+              onClick={() => sidebar.setMobileOpen(false)}
+            >
+              <Icon name="close" size={16} />
+            </button>
+          ) : (
+            <button
+              class="btn icon ghost"
+              title={sidebar.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-label={sidebar.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              onClick={() => sidebar.setCollapsed(!sidebar.collapsed)}
+            >
+              <Icon name="sidebar" />
+            </button>
+          )}
         </div>
 
-        {sidebar.collapsed ? (
+        {isCollapsedDesktop ? (
           <div class="sidebar-rail">
             {railButtons.map((b) => (
               <button
@@ -396,13 +513,13 @@ export function App() {
                 class={`rail-btn ${tab === b.key ? "active" : ""}`}
                 title={b.label}
                 aria-label={b.label}
-                onClick={() => setTab(b.key)}
+                onClick={() => selectTab(b.key)}
               >
                 <Icon name={b.icon} size={18} />
               </button>
             ))}
             <div class="rail-sep" />
-            <button class="rail-btn cta" title="Add chart panel" aria-label="Add chart panel" onClick={() => setEditingPanel("new")}>
+            <button class="rail-btn cta" title="Add chart panel" aria-label="Add chart panel" onClick={openAddPanel}>
               <Icon name="plus" size={18} />
             </button>
             <button class="rail-btn" title="Refresh now" aria-label="Refresh now" onClick={refreshData}>
@@ -414,7 +531,7 @@ export function App() {
             <div class="sidebar-scroll">
               {/* Primary CTA + Navigation */}
               <div class="sidebar-section nav">
-                <button class="btn cta block lg" onClick={() => setEditingPanel("new")}>
+                <button class="btn cta block lg" onClick={openAddPanel}>
                   <Icon name="plus" size={15} />
                   Add Chart Panel
                 </button>
@@ -423,7 +540,7 @@ export function App() {
                     <button
                       key={b.key}
                       class={`sidebar-nav-btn ${tab === b.key ? "active" : ""}`}
-                      onClick={() => setTab(b.key)}
+                      onClick={() => selectTab(b.key)}
                     >
                       <Icon name={b.icon} size={15} />
                       <span class="sidebar-nav-label">{b.label}</span>
@@ -738,27 +855,29 @@ export function App() {
         )}
       </aside>
 
-      {/* Drag handle: scales the sidebar; double-click to reset, drag to the far left to collapse */}
-      <div
-        class="sidebar-resizer"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize sidebar"
-        aria-valuemin={SIDEBAR_RAIL_W}
-        aria-valuemax={sidebar.maxWidth()}
-        aria-valuenow={sidebar.effectiveWidth}
-        aria-valuetext={sidebar.collapsed ? "Collapsed" : `${Math.round(sidebar.scale * 100)}% size`}
-        tabIndex={0}
-        title="Drag to scale the sidebar · double-click to reset · drag far left to collapse"
-        {...sidebar.handleProps}
-      >
-        <span class="sidebar-resizer-grip" aria-hidden="true" />
-        {sidebar.resizing && (
-          <span class="sidebar-resizer-badge" aria-hidden="true">
-            {sidebar.collapsed ? "Collapse" : `${Math.round(sidebar.scale * 100)}%`}
-          </span>
-        )}
-      </div>
+      {/* Drag handle (desktop only): scales the sidebar; double-click to reset, drag left to collapse */}
+      {!sidebar.isMobile && (
+        <div
+          class="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          aria-valuemin={SIDEBAR_RAIL_W}
+          aria-valuemax={sidebar.maxWidth()}
+          aria-valuenow={sidebar.effectiveWidth}
+          aria-valuetext={sidebar.collapsed ? "Collapsed" : `${Math.round(sidebar.scale * 100)}% size`}
+          tabIndex={0}
+          title="Drag to scale the sidebar · double-click to reset · drag far left to collapse"
+          {...sidebar.handleProps}
+        >
+          <span class="sidebar-resizer-grip" aria-hidden="true" />
+          {sidebar.resizing && (
+            <span class="sidebar-resizer-badge" aria-hidden="true">
+              {sidebar.collapsed ? "Collapse" : `${Math.round(sidebar.scale * 100)}%`}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* ================================================================= */}
       {/* SCROLLABLE MAIN WORKSPACE                                         */}

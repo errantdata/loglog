@@ -10,6 +10,7 @@ export const SIDEBAR_DEFAULT_W = 330; // 110%
 export const SIDEBAR_MIN_W = Math.round(SIDEBAR_BASE_W * 0.85);
 export const SIDEBAR_MAX_W = Math.round(SIDEBAR_BASE_W * 1.75);
 export const SIDEBAR_RAIL_W = 52;
+export const MOBILE_BREAKPOINT = 820;
 /** Dragging the handle left of this x-position snaps the sidebar to the icon rail. */
 const SNAP_COLLAPSE_X = 150;
 const STORAGE_KEY = "loglog.sidebar.v2";
@@ -61,9 +62,13 @@ export function useSidebarLayout() {
   const [preferredWidth, setWidth] = useState(() =>
     Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, initial.width))
   );
-  const [, setViewportTick] = useState(0);
+  const [viewportW, setViewportW] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280
+  );
+  const isMobile = viewportW <= MOBILE_BREAKPOINT;
   const width = clampWidth(preferredWidth);
   const [collapsed, setCollapsed] = useState(initial.collapsed);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [closedSections, setClosedSections] = useState<string[]>(initial.closedSections);
   const [resizing, setResizing] = useState(false);
   const preferredRef = useRef(preferredWidth);
@@ -79,10 +84,29 @@ export function useSidebarLayout() {
 
   // Re-render on window resize so the rendered width re-clamps (the preference is untouched).
   useEffect(() => {
-    const onResize = () => setViewportTick((t) => t + 1);
+    const onResize = () => {
+      const w = window.innerWidth;
+      setViewportW(w);
+      if (w > MOBILE_BREAKPOINT) setMobileOpen(false);
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  // Lock background scroll and allow Escape to dismiss when mobile drawer is open.
+  useEffect(() => {
+    if (!isMobile || !mobileOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [isMobile, mobileOpen]);
 
   const onPointerDown = useCallback((e: PointerEvent) => {
     if (e.button !== 0) return;
@@ -154,10 +178,13 @@ export function useSidebarLayout() {
   return {
     width,
     /** Rendered width ÷ design width — the zoom factor applied to the sidebar contents. */
-    scale: width / SIDEBAR_BASE_W,
+    scale: isMobile ? 1 : width / SIDEBAR_BASE_W,
+    isMobile,
+    mobileOpen,
+    setMobileOpen,
     collapsed,
     setCollapsed,
-    effectiveWidth: collapsed ? SIDEBAR_RAIL_W : width,
+    effectiveWidth: isMobile ? 0 : collapsed ? SIDEBAR_RAIL_W : width,
     resizing,
     isSectionOpen: (id: string) => !closedSections.includes(id),
     toggleSection,

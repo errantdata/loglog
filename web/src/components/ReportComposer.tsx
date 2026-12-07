@@ -257,33 +257,35 @@ export function ReportComposer({ runs, view, reports, onCreated, readOnly = fals
         {!reports.length ? (
           <div class="panel-sub">No frozen reports yet. Click "Freeze Report" above or run `loglog freeze`.</div>
         ) : (
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Hash</th>
-                <th>Title</th>
-                <th>Runs</th>
-                <th>Created</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reports.map((r) => (
-                <tr key={r.hash}>
-                  <td><code>{r.hash}</code></td>
-                  <td><b>{r.title}</b>{r.description ? <div class="panel-sub">{r.description}</div> : null}</td>
-                  <td>{r.run_keys.length}</td>
-                  <td>{new Date(r.created_at * 1000).toLocaleString()}</td>
-                  <td>
-                    <div class="controls">
-                      <a class="btn sm" href={r.permalink} target="_blank" rel="noreferrer">Open /r/{r.hash}</a>
-                      <a class="btn sm" href={r.download_url} download>Download .html</a>
-                    </div>
-                  </td>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Hash</th>
+                  <th>Title</th>
+                  <th>Runs</th>
+                  <th>Created</th>
+                  <th>Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {reports.map((r) => (
+                  <tr key={r.hash}>
+                    <td><code>{r.hash}</code></td>
+                    <td><b>{r.title}</b>{r.description ? <div class="panel-sub">{r.description}</div> : null}</td>
+                    <td>{r.run_keys.length}</td>
+                    <td>{new Date(r.created_at * 1000).toLocaleString()}</td>
+                    <td>
+                      <div class="controls">
+                        <a class="btn sm" href={r.permalink} target="_blank" rel="noreferrer">Open /r/{r.hash}</a>
+                        <a class="btn sm" href={r.download_url} download>Download .html</a>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>

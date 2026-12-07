@@ -454,29 +454,31 @@ export function CodeArtifactInspector({ runs, initialRunKey, hideCode = false }:
                       </span>
                     </div>
                     {art.description && <div class="panel-sub" style={{ marginBottom: "6px" }}>{art.description}</div>}
-                    <table class="data-table">
-                      <thead>
-                        <tr>
-                          <th>Path</th>
-                          <th>Storage</th>
-                          <th>Size</th>
-                          <th>SHA-256 / URI</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {Object.entries(art.entries || {}).slice(0, 50).map(([logical, ent]: [string, any]) => (
-                          <tr key={logical}>
-                            <td>{logical}</td>
-                            <td>{ent.storage}{ent.partial_hash ? " (fast-hash)" : ""}</td>
-                            <td>{fmtBytes(ent.size || 0)}</td>
-                            <td style={{ maxWidth: "360px", overflow: "hidden", textOverflow: "ellipsis" }}>
-                              {ent.uri || (ent.sha256 ? `${String(ent.sha256).slice(0, 16)}…` : "—")}
-                              {ent.source_path ? ` (${ent.source_path})` : ""}
-                            </td>
+                    <div class="table-scroll">
+                      <table class="data-table">
+                        <thead>
+                          <tr>
+                            <th>Path</th>
+                            <th>Storage</th>
+                            <th>Size</th>
+                            <th>SHA-256 / URI</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody>
+                          {Object.entries(art.entries || {}).slice(0, 50).map(([logical, ent]: [string, any]) => (
+                            <tr key={logical}>
+                              <td>{logical}</td>
+                              <td>{ent.storage}{ent.partial_hash ? " (fast-hash)" : ""}</td>
+                              <td>{fmtBytes(ent.size || 0)}</td>
+                              <td style={{ maxWidth: "360px", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                {ent.uri || (ent.sha256 ? `${String(ent.sha256).slice(0, 16)}…` : "—")}
+                                {ent.source_path ? ` (${ent.source_path})` : ""}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 ))}
               </div>

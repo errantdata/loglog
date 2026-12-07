@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useId, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon, type IconName } from "./Icons";
 
 interface MenuProps {
@@ -18,9 +18,28 @@ interface MenuProps {
 /** Small labelled dropdown used to keep panel headers minimal. Closes on outside click / Escape. */
 export function Menu({ label, icon, title, indicator, align = "right", width = 220, children }: MenuProps) {
   const [open, setOpen] = useState(false);
+  const [shiftX, setShiftX] = useState(0);
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
   const popId = useId();
+
+  // Keep popover strictly inside the viewport horizontally (crucial on narrow mobile screens).
+  useLayoutEffect(() => {
+    if (!open || !popRef.current) {
+      setShiftX(0);
+      return;
+    }
+    const rect = popRef.current.getBoundingClientRect();
+    const pad = 10;
+    let dx = 0;
+    if (rect.left < pad) {
+      dx = pad - rect.left;
+    } else if (rect.right > window.innerWidth - pad) {
+      dx = window.innerWidth - pad - rect.right;
+    }
+    setShiftX(Math.round(dx));
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -68,7 +87,17 @@ export function Menu({ label, icon, title, indicator, align = "right", width = 2
         <Icon name="caret" size={11} class="menu-caret" />
       </button>
       {open && (
-        <div id={popId} class={`menu-pop ${align}`} role="dialog" aria-label={typeof label === "string" ? label : title} style={{ width: `${width}px` }}>
+        <div
+          ref={popRef}
+          id={popId}
+          class={`menu-pop ${align}`}
+          role="dialog"
+          aria-label={typeof label === "string" ? label : title}
+          style={{
+            width: `${width}px`,
+            transform: shiftX ? `translateX(${shiftX}px)` : undefined,
+          }}
+        >
           {children(close)}
         </div>
       )}

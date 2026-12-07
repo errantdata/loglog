@@ -232,12 +232,16 @@ export function MetricChart({
   const expandedMetaRef = useRef<ComputedSeries[]>([]);
   const pointerInsideRef = useRef(false);
 
-  const [width, setWidth] = useState(640);
+  const [width, setWidth] = useState(() =>
+    typeof window !== "undefined" ? Math.max(220, Math.min(640, window.innerWidth - 40)) : 640
+  );
   const [mutedSeries, setMutedSeries] = useState<Record<string, boolean>>({});
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [showStatsTable, setShowStatsTable] = useState(false);
   const [hover, setHover] = useState<HoverReadout | null>(null);
   const [isZoomed, setIsZoomed] = useState(false);
+  const isCompact = width < 480;
+  const effectiveHeight = isCompact ? Math.min(panel.height || 260, 230) : panel.height || 260;
 
   const effectiveXMode: XMode =
     panel.xModeOverride && panel.xModeOverride !== "inherit" ? panel.xModeOverride : view.xMode;
@@ -566,9 +570,16 @@ export function MetricChart({
       })),
     ];
 
+    const isCoarsePointer =
+      typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)").matches);
+    const axisFont = isCompact
+      ? "10px ui-monospace, SFMono-Regular, Menlo, monospace"
+      : "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+
     const opts: uPlot.Options = {
-      width: Math.max(260, width),
-      height: panel.height || 260,
+      width: Math.max(200, width),
+      height: effectiveHeight,
+      padding: isCompact ? [10, 8, 4, 0] : undefined,
       cursor: {
         // Hide uPlot's snapped hollow cursor points; we draw exact intersection dots on the vertical line!
         points: { show: false },
@@ -577,7 +588,8 @@ export function MetricChart({
           setSeries: false,
           scales: ["x", null],
         },
-        drag: { x: true, y: false, uni: 50 },
+        // Disable horizontal drag-zoom on touch screens so vertical page scrolling stays effortless.
+        drag: isCoarsePointer ? { x: false, y: false } : { x: true, y: false, uni: 50 },
       },
       legend: { show: false },
       scales: {
@@ -617,20 +629,20 @@ export function MetricChart({
       axes: [
         {
           stroke: mutedColor,
-          font: "11px ui-monospace, SFMono-Regular, Menlo, monospace",
+          font: axisFont,
           grid: { stroke: gridColor, width: 1, dash: [2, 3] },
           ticks: { stroke: borderColor, width: 1, size: 4 },
-          space: 64,
-          splits: effectiveLogX ? (_u, _axisIdx, min, max) => niceLogSplits(min, max, 7) : undefined,
+          space: isCompact ? 46 : 64,
+          splits: effectiveLogX ? (_u, _axisIdx, min, max) => niceLogSplits(min, max, isCompact ? 4 : 7) : undefined,
           values: (_u, splits) => fmtXTicks(splits, effectiveXMode, effectiveXMetric),
         },
         {
           stroke: mutedColor,
-          size: 66,
-          font: "11px ui-monospace, SFMono-Regular, Menlo, monospace",
+          size: isCompact ? 46 : 66,
+          font: axisFont,
           grid: { stroke: gridColor, width: 1, dash: [2, 3] },
           ticks: { stroke: borderColor, width: 1, size: 4 },
-          splits: effectiveLogY ? (_u, _axisIdx, min, max) => niceLogSplits(min, max, 6) : undefined,
+          splits: effectiveLogY ? (_u, _axisIdx, min, max) => niceLogSplits(min, max, isCompact ? 5 : 6) : undefined,
           values: (_u, splits) => fmtValueTicks(splits, effectiveUnit, effectiveLogY, pctFraction),
         },
       ],
@@ -1249,7 +1261,7 @@ export function MetricChart({
 
       {/* Plot Canvas + Exact Vertical-Line Intersection Dots + Floating Crosshair Tooltip */}
       {!aligned.data ? (
-        <div class="chart-empty" style={{ height: `${panel.height || 260}px` }}>
+        <div class="chart-empty" style={{ height: `${effectiveHeight}px` }}>
           {panel.kind === "delta" && runs.length < 2
             ? "Pin a baseline and include at least 2 runs to plot Matched-X Δ"
             : effectiveLogY || effectiveLogX
@@ -1287,8 +1299,8 @@ export function MetricChart({
               );
             })}
 
-          {/* Floating Crosshair Tooltip on the actively hovered panel */}
-          {hover && hover.isPointerInside && visiblePrimarySeries.length > 0 && (
+          {/* Floating Crosshair Tooltip on desktop/tablet (narrow phones use live top legend pills so curves stay clear) */}
+          {!isCompact && hover && hover.isPointerInside && visiblePrimarySeries.length > 0 && (
             <div class="chart-tooltip" style={{ left: `${tooltipLeft}px` }}>
               <div class="chart-tooltip-head">
                 <span>{xAxisTitle}: {fmtXExact(hover.xVal, effectiveXMode, effectiveXMetric)}</span>
