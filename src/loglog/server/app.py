@@ -99,7 +99,7 @@ def create_app(
     app = FastAPI(
         title="LogLog",
         description="Local-first experiment tracker & scaling-law dashboard",
-        version="0.2.3",
+        version="0.2.4",
     )
     app.state.store = store
     app.state.access = access

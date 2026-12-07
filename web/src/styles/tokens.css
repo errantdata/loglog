@@ -1242,6 +1242,24 @@ button, input, select, textarea {
   .col-6, .col-4 { grid-column: span 12; }
 }
 
+.panel-slot {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.panel-slot > .panel {
+  flex: 1;
+}
+
+.panel-max-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(4px);
+  z-index: 108;
+}
+
 .panel {
   background: var(--card);
   border: 1px solid var(--border);
@@ -1251,6 +1269,96 @@ button, input, select, textarea {
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+
+.panel.maximized {
+  position: fixed;
+  inset: 18px;
+  z-index: 110;
+  border-radius: 12px;
+  padding: 14px 18px 14px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+}
+
+.panel.maximized .panel-head,
+.panel.maximized .max-zoom-bar,
+.panel.maximized .legend-bar {
+  flex-shrink: 0;
+}
+
+.panel.maximized .legend-bar {
+  max-height: 22vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.panel.maximized .uplot-wrap {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.panel.maximized .chart-empty {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto !important;
+}
+
+.btn.panel-expand-btn {
+  padding: 3px 6px;
+}
+
+.btn.panel-close-btn {
+  color: var(--fg);
+  border-color: var(--border);
+  background: var(--btn-bg);
+}
+
+.btn.panel-close-btn:hover:not(:disabled) {
+  background: var(--btn-hover);
+}
+
+.max-zoom-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.max-zoom-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.max-zoom-step-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.max-zoom-bar .btn.xs {
+  min-height: 26px;
+  padding: 3px 8px;
+  gap: 4px;
+}
+
+.max-zoom-hint {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .panel-head {
@@ -1745,6 +1853,28 @@ button, input, select, textarea {
 .uplot-wrap {
   position: relative;
   width: 100%;
+}
+
+.uplot-wrap.mode-pan .u-over {
+  cursor: grab;
+}
+
+.uplot-wrap.panning,
+.uplot-wrap.panning .u-over {
+  cursor: grabbing !important;
+}
+
+.uplot-wrap.mode-inspect .u-over {
+  cursor: crosshair;
+}
+
+.chart-touch-select {
+  position: absolute;
+  pointer-events: none;
+  z-index: 26;
+  background: color-mix(in srgb, var(--accent-text) 20%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-text) 75%, transparent);
+  border-radius: 2px;
 }
 
 .uplot {
@@ -2278,9 +2408,37 @@ button.inspector-intro-item {
   .uplot-wrap {
     touch-action: pan-y;
   }
+
+  .panel.maximized .uplot-wrap {
+    touch-action: none;
+  }
 }
 
 @media (max-width: 820px) {
+  .panel.maximized {
+    inset: 0;
+    height: 100dvh;
+    border: none;
+    border-radius: 0;
+    padding:
+      max(10px, env(safe-area-inset-top))
+      max(10px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom))
+      max(10px, env(safe-area-inset-left));
+  }
+
+  .max-zoom-bar {
+    padding: 5px 8px;
+    margin-bottom: 6px;
+    gap: 5px 8px;
+  }
+
+  .max-zoom-hint {
+    width: 100%;
+    white-space: normal;
+    font-size: 10px;
+  }
+
   .main-content {
     margin-left: 0;
     padding: 12px 12px 40px;
@@ -2342,6 +2500,17 @@ button.inspector-intro-item {
     justify-content: flex-start;
     width: 100%;
     gap: 4px;
+  }
+
+  .btn.panel-expand-btn,
+  .btn.panel-close-btn {
+    margin-left: auto;
+  }
+
+  .max-zoom-bar .btn.xs {
+    min-height: 28px;
+    padding: 3px 6px;
+    font-size: 11px;
   }
 
   .btn.menu-trigger {
@@ -2450,5 +2619,20 @@ button.inspector-intro-item {
 
   .explorer-groups {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-height: 520px) {
+  .panel.maximized .max-zoom-hint {
+    display: none;
+  }
+
+  .panel.maximized .panel-head {
+    margin-bottom: 4px;
+  }
+
+  .panel.maximized .legend-bar {
+    max-height: 18vh;
+    margin-bottom: 4px;
   }
 }

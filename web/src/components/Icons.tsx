@@ -21,7 +21,14 @@ export type IconName =
   | "contrast"
   | "lock"
   | "menu"
-  | "close";
+  | "close"
+  | "maximize"
+  | "minimize"
+  | "zoomIn"
+  | "zoomOut"
+  | "move"
+  | "crosshair"
+  | "selectBox";
 
 const PATHS: Record<IconName, JSX.Element> = {
   charts: (
@@ -114,6 +121,54 @@ const PATHS: Record<IconName, JSX.Element> = {
   ),
   menu: <path d="M4 7h16M4 12h16M4 17h16" />,
   close: <path d="M6 6l12 12M18 6L6 18" />,
+  maximize: (
+    <>
+      <path d="M15 4h5v5" />
+      <path d="M9 20H4v-5" />
+      <path d="M20 4l-6 6" />
+      <path d="M4 20l6-6" />
+    </>
+  ),
+  minimize: (
+    <>
+      <path d="M4 14h6v6" />
+      <path d="M20 10h-6V4" />
+      <path d="M14 10l6-6" />
+      <path d="M10 14l-6 6" />
+    </>
+  ),
+  zoomIn: (
+    <>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="M20 20l-4.2-4.2" />
+      <path d="M11 8v6M8 11h6" />
+    </>
+  ),
+  zoomOut: (
+    <>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="M20 20l-4.2-4.2" />
+      <path d="M8 11h6" />
+    </>
+  ),
+  move: (
+    <>
+      <path d="M12 3v18M3 12h18" />
+      <path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />
+    </>
+  ),
+  crosshair: (
+    <>
+      <circle cx="12" cy="12" r="5.5" />
+      <path d="M12 3v3.5M12 17.5V21M3 12h3.5M17.5 12H21" />
+    </>
+  ),
+  selectBox: (
+    <>
+      <rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3.5 2.5" />
+      <path d="M9 15l6-6" />
+    </>
+  ),
 };
 
 export function Icon({ name, size = 16, class: cls }: { name: IconName; size?: number; class?: string }) {
