@@ -231,6 +231,28 @@ export function MetricChart({
   const plotRef = useRef<uPlot | null>(null);
   const expandedMetaRef = useRef<ComputedSeries[]>([]);
   const pointerInsideRef = useRef(false);
+  const alignedRef = useRef<{
+    data: uPlot.AlignedData | null;
+    expanded: ComputedSeries[];
+    filteredPtsById: Map<string, XYPoint[]>;
+    filteredRawById: Map<string, XYPoint[]>;
+    fullXRange: [number, number] | null;
+  }>({
+    data: null,
+    expanded: [],
+    filteredPtsById: new Map(),
+    filteredRawById: new Map(),
+    fullXRange: null,
+  });
+  const alertMarkersRef = useRef<{ x: number; title: string; level: string; color: string }[]>([]);
+  const effectiveLogXRef = useRef(false);
+  const effectiveLogYRef = useRef(false);
+  const effectiveSmoothRef = useRef(0);
+  const zoomedXRef = useRef<[number, number] | null>(null);
+  const lastCursorXRef = useRef<number | null>(null);
+  const lastCursorTopRef = useRef<number>(20);
+  const isUpdatingDataRef = useRef(false);
+  const xDomainKeyRef = useRef("");
 
   const [width, setWidth] = useState(() =>
     typeof window !== "undefined" ? Math.max(220, Math.min(640, window.innerWidth - 40)) : 640
@@ -520,6 +542,96 @@ export function MetricChart({
   ]);
 
   expandedMetaRef.current = aligned.expanded;
+  alignedRef.current = aligned;
+  alertMarkersRef.current = alertMarkers;
+  effectiveLogXRef.current = effectiveLogX;
+  effectiveLogYRef.current = effectiveLogY;
+  effectiveSmoothRef.current = effectiveSmooth;
+
+  // Stable structural signature: new scalar points on existing runs keep this identical,
+  // allowing in-place `plot.setData(...)` without destroying zoom or cursor position.
+  const seriesStructureKey = useMemo(() => {
+    if (!aligned.data || !aligned.expanded.length) return "";
+    return aligned.expanded
+      .map((s) => `${s.id}:${s.color}:${(s.dash || []).join(",")}:${s.ghost ? 1 : 0}`)
+      .join("|");
+  }, [aligned.data, aligned.expanded]);
+
+  const xDomainKey = `${effectiveXMode}:${effectiveXMode === "metric" ? effectiveXMetric || "" : ""}`;
+
+  const computeAndSetHover = (u: uPlot, left: number, explicitX?: number) => {
+    const dpr = devicePixelRatio || 1;
+    const bboxLeft = u.bbox.left / dpr;
+    const bboxTop = u.bbox.top / dpr;
+    const bboxWidth = u.bbox.width / dpr;
+    const bboxHeight = u.bbox.height / dpr;
+
+    if (left == null || left < 0 || left > bboxWidth || bboxWidth <= 0) {
+      lastCursorXRef.current = null;
+      setHover(null);
+      return;
+    }
+
+    const xAtCursor =
+      explicitX !== undefined && Number.isFinite(explicitX) ? explicitX : u.posToVal(left, "x");
+    if (!Number.isFinite(xAtCursor)) {
+      lastCursorXRef.current = null;
+      setHover(null);
+      return;
+    }
+
+    lastCursorXRef.current = xAtCursor;
+    if (u.cursor.top != null && u.cursor.top >= 0) {
+      lastCursorTopRef.current = u.cursor.top;
+    }
+
+    const curAligned = alignedRef.current;
+    const curLogX = effectiveLogXRef.current;
+    const curLogY = effectiveLogYRef.current;
+    const curSmooth = effectiveSmoothRef.current;
+
+    const samples: Record<string, SampledPoint | null> = {};
+    const rawSamples: Record<string, SampledPoint | null> = {};
+    for (const [id, pts] of curAligned.filteredPtsById.entries()) {
+      samples[id] = sampleCurveAtCursor(u, pts, left, xAtCursor, curLogX, curLogY);
+    }
+    if (curSmooth > 0) {
+      for (const [id, rpts] of curAligned.filteredRawById.entries()) {
+        rawSamples[id] = sampleCurveAtCursor(u, rpts, left, xAtCursor, curLogX, curLogY);
+      }
+    }
+
+    setHover({
+      xVal: xAtCursor,
+      cursorLeft: left,
+      bboxLeft,
+      bboxTop,
+      bboxWidth,
+      bboxHeight,
+      isPointerInside: pointerInsideRef.current,
+      samples,
+      rawSamples,
+    });
+  };
+
+  const restoreCursorAtSavedX = (u: uPlot, savedX: number | null, savedTop: number) => {
+    if (savedX === null || !Number.isFinite(savedX)) return;
+    if (effectiveLogXRef.current && savedX <= 0) {
+      lastCursorXRef.current = null;
+      setHover(null);
+      return;
+    }
+    const dpr = devicePixelRatio || 1;
+    const bboxWidth = u.bbox.width / dpr;
+    const newLeft = u.valToPos(savedX, "x");
+    if (Number.isFinite(newLeft) && newLeft >= 0 && newLeft <= bboxWidth && bboxWidth > 0) {
+      u.setCursor({ left: newLeft, top: savedTop }, false);
+      computeAndSetHover(u, newLeft, savedX);
+    } else {
+      lastCursorXRef.current = null;
+      setHover(null);
+    }
+  };
 
   // Responsive ResizeObserver
   useEffect(() => {
@@ -535,17 +647,36 @@ export function MetricChart({
     return () => ro.disconnect();
   }, []);
 
-  // Build / update uPlot instance
+  // Build uPlot instance ONLY when structural options or series membership change
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
+
+    // Reset zoom & cursor only when the X-axis domain itself changes (e.g. Step -> Tokens).
+    const domainChanged = xDomainKeyRef.current !== "" && xDomainKeyRef.current !== xDomainKey;
+    xDomainKeyRef.current = xDomainKey;
+    if (domainChanged) {
+      zoomedXRef.current = null;
+      lastCursorXRef.current = null;
+      setIsZoomed(false);
+      setHover(null);
+    }
+
+    const savedZoom = zoomedXRef.current;
+    const savedX = lastCursorXRef.current;
+    const savedTop = lastCursorTopRef.current;
+
     if (plotRef.current) {
       plotRef.current.destroy();
       plotRef.current = null;
     }
-    setIsZoomed(false);
-    setHover(null);
-    if (!aligned.data || !aligned.expanded.length) return;
+
+    const curAligned = alignedRef.current;
+    if (!seriesStructureKey || !curAligned.data || !curAligned.expanded.length) {
+      setIsZoomed(false);
+      setHover(null);
+      return;
+    }
 
     const cs = getComputedStyle(document.documentElement);
     const mutedColor = cs.getPropertyValue("--muted").trim() || "#8b949e";
@@ -553,20 +684,22 @@ export function MetricChart({
     const borderColor = cs.getPropertyValue("--border").trim() || "#30363d";
 
     // Sync by EXACT DATA X-VALUE across all panels sharing the same X-axis domain!
-    const syncGroup = getSyncGroup(
-      `loglog-x:${effectiveXMode}:${effectiveXMode === "metric" ? effectiveXMetric || "" : ""}`
-    );
+    const syncGroup = getSyncGroup(`loglog-x:${xDomainKey}`);
 
     const uSeries: uPlot.Series[] = [
       {},
-      ...aligned.expanded.map((s) => ({
+      ...curAligned.expanded.map((s) => ({
         label: s.label,
         stroke: s.ghost ? hexWithAlpha(s.color, "36") : s.color,
         width: s.ghost ? 1 : 2.1,
         dash: s.dash,
         spanGaps: true,
         show: true,
-        points: { show: !s.ghost && aligned.data![0].length <= 45, size: 5, fill: s.color },
+        points: {
+          show: (u: uPlot) => !s.ghost && u.data[0].length <= 45,
+          size: 5,
+          fill: s.color,
+        },
       })),
     ];
 
@@ -650,57 +783,23 @@ export function MetricChart({
       hooks: {
         setCursor: [
           (u) => {
-            const left = u.cursor.left;
-            const dpr = devicePixelRatio || 1;
-            const bboxLeft = u.bbox.left / dpr;
-            const bboxTop = u.bbox.top / dpr;
-            const bboxWidth = u.bbox.width / dpr;
-            const bboxHeight = u.bbox.height / dpr;
-
-            if (left == null || left < 0 || left > bboxWidth || bboxWidth <= 0) {
-              setHover(null);
-              return;
-            }
-
-            const xAtCursor = u.posToVal(left, "x");
-            if (!Number.isFinite(xAtCursor)) {
-              setHover(null);
-              return;
-            }
-
-            const samples: Record<string, SampledPoint | null> = {};
-            const rawSamples: Record<string, SampledPoint | null> = {};
-            for (const [id, pts] of aligned.filteredPtsById.entries()) {
-              samples[id] = sampleCurveAtCursor(u, pts, left, xAtCursor, effectiveLogX, effectiveLogY);
-            }
-            if (effectiveSmooth > 0) {
-              for (const [id, rpts] of aligned.filteredRawById.entries()) {
-                rawSamples[id] = sampleCurveAtCursor(u, rpts, left, xAtCursor, effectiveLogX, effectiveLogY);
-              }
-            }
-
-            setHover({
-              xVal: xAtCursor,
-              cursorLeft: left,
-              bboxLeft,
-              bboxTop,
-              bboxWidth,
-              bboxHeight,
-              isPointerInside: pointerInsideRef.current,
-              samples,
-              rawSamples,
-            });
+            if (isUpdatingDataRef.current) return;
+            computeAndSetHover(u, u.cursor.left ?? -1);
           },
         ],
         setScale: [
           (u, key) => {
-            if (key === "x" && aligned.fullXRange) {
-              const [fMin, fMax] = aligned.fullXRange;
+            if (isUpdatingDataRef.current) return;
+            const fullRange = alignedRef.current.fullXRange;
+            if (key === "x" && fullRange) {
+              const [fMin, fMax] = fullRange;
               const curMin = u.scales.x.min ?? fMin;
               const curMax = u.scales.x.max ?? fMax;
               const fullSpan = Math.max(1e-9, fMax - fMin);
               const curSpan = Math.max(0, curMax - curMin);
-              setIsZoomed(curSpan < fullSpan * 0.96);
+              const zoomed = curSpan < fullSpan * 0.96;
+              zoomedXRef.current = zoomed ? [curMin, curMax] : null;
+              setIsZoomed(zoomed);
             }
           },
         ],
@@ -721,10 +820,11 @@ export function MetricChart({
                 ctx.stroke();
               }
             }
-            if (alertMarkers.length) {
+            const markers = alertMarkersRef.current;
+            if (markers.length) {
               ctx.setLineDash([3 * devicePixelRatio, 3 * devicePixelRatio]);
               ctx.font = `${10 * devicePixelRatio}px ui-monospace, monospace`;
-              for (const m of alertMarkers) {
+              for (const m of markers) {
                 if (effectiveLogX && m.x <= 0) continue;
                 const xp = u.valToPos(m.x, "x", true);
                 if (xp < left || xp > left + bw) continue;
@@ -744,29 +844,91 @@ export function MetricChart({
       },
     };
 
-    const plot = new uPlot(opts, aligned.data, el);
+    isUpdatingDataRef.current = true;
+    const plot = new uPlot(opts, curAligned.data, el);
     plotRef.current = plot;
+    try {
+      if (savedZoom && (!effectiveLogX || (savedZoom[0] > 0 && savedZoom[1] > savedZoom[0]))) {
+        plot.setScale("x", { min: savedZoom[0], max: savedZoom[1] });
+        setIsZoomed(true);
+      } else {
+        zoomedXRef.current = null;
+        setIsZoomed(false);
+      }
+      if (savedX !== null) {
+        restoreCursorAtSavedX(plot, savedX, savedTop);
+      }
+    } finally {
+      isUpdatingDataRef.current = false;
+    }
+
     return () => {
       plot.destroy();
       plotRef.current = null;
     };
   }, [
-    aligned,
-    width,
-    panel.height,
+    seriesStructureKey,
+    isCompact,
     panel.yMin,
     panel.yMax,
+    xDomainKey,
     effectiveXMode,
     effectiveXMetric,
     effectiveLogX,
     effectiveLogY,
-    effectiveSmooth,
     effectiveUnit,
     showZeroLine,
-    alertMarkers,
     resolvedTheme,
     pctFraction,
   ]);
+
+  // In-place live data update: swaps data without tearing down uPlot, preserving zoom & X cursor!
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (!plot || !aligned.data || !aligned.expanded.length) return;
+    if (plot.series.length !== aligned.data.length) return;
+
+    const savedZoom = zoomedXRef.current;
+    const savedX = lastCursorXRef.current;
+    const savedTop = lastCursorTopRef.current;
+
+    isUpdatingDataRef.current = true;
+    try {
+      if (savedZoom && (!effectiveLogX || (savedZoom[0] > 0 && savedZoom[1] > savedZoom[0]))) {
+        plot.batch(() => {
+          plot.setData(aligned.data!, true);
+          plot.setScale("x", { min: savedZoom[0], max: savedZoom[1] });
+        });
+      } else {
+        plot.setData(aligned.data, true);
+      }
+      if (savedX !== null) {
+        restoreCursorAtSavedX(plot, savedX, savedTop);
+      }
+    } finally {
+      isUpdatingDataRef.current = false;
+    }
+  }, [aligned, alertMarkers, effectiveLogX]);
+
+  // In-place resize: preserves zoom & exact data X cursor across sidebar drags / rotations
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (!plot) return;
+    const nextW = Math.max(200, width);
+    const nextH = effectiveHeight;
+    if (plot.width === nextW && plot.height === nextH) return;
+    const savedX = lastCursorXRef.current;
+    const savedTop = lastCursorTopRef.current;
+    isUpdatingDataRef.current = true;
+    try {
+      plot.setSize({ width: nextW, height: nextH });
+      if (savedX !== null) {
+        restoreCursorAtSavedX(plot, savedX, savedTop);
+      }
+    } finally {
+      isUpdatingDataRef.current = false;
+    }
+  }, [width, effectiveHeight]);
 
   // Live hover-highlight of a curve when hovering its legend pill (instant redraw, preserves zoom!)
   useEffect(() => {
@@ -790,7 +952,7 @@ export function MetricChart({
       uSer.width = strokeW;
     }
     plot.redraw(false);
-  }, [highlightedId, aligned]);
+  }, [highlightedId, seriesStructureKey]);
 
   const resetZoom = () => {
     const plot = plotRef.current;
@@ -798,8 +960,15 @@ export function MetricChart({
     const [fMin, fMax] = aligned.fullXRange;
     const lo = effectiveLogX ? Math.max(1e-9, fMin) : fMin;
     const hi = effectiveLogX ? Math.max(lo * 1.1, fMax * 1.03) : fMax + (fMax - fMin) * 0.02;
+    zoomedXRef.current = null;
     plot.setScale("x", { min: lo, max: hi });
     setIsZoomed(false);
+  };
+
+  const clearPinnedCursor = () => {
+    lastCursorXRef.current = null;
+    setHover(null);
+    plotRef.current?.setCursor({ left: -10, top: -10 }, true);
   };
 
   const xAxisTitle =
@@ -1195,7 +1364,16 @@ export function MetricChart({
             <div class="legend-meta-actions">
               {hover && (
                 <span class="legend-x-readout">
-                  {xAxisTitle}: {fmtXExact(hover.xVal, effectiveXMode, effectiveXMetric)}
+                  <span>{xAxisTitle}: {fmtXExact(hover.xVal, effectiveXMode, effectiveXMetric)}</span>
+                  <button
+                    type="button"
+                    class="legend-x-clear"
+                    title="Clear comparison cursor"
+                    aria-label="Clear comparison cursor"
+                    onClick={clearPinnedCursor}
+                  >
+                    ×
+                  </button>
                 </span>
               )}
               {anyMuted && (
@@ -1276,6 +1454,7 @@ export function MetricChart({
           }}
           onMouseLeave={() => {
             pointerInsideRef.current = false;
+            lastCursorXRef.current = null;
             setHover(null);
           }}
         >

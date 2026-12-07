@@ -72,6 +72,9 @@ export function App() {
 
   const initializedRef = useRef(false);
   const storageKeyRef = useRef("loglog.activeView.v2");
+  const lastRunsSigRef = useRef("");
+  const lastScalarsSigRef = useRef("");
+  const lastAlertsSigRef = useRef("");
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -102,14 +105,63 @@ export function App() {
         fetchRuns(true),
         fetchScalars({ maxPoints: 1500, refresh: false }),
       ]);
-      setRuns(runsRes.runs);
-      setMetrics(runsRes.metrics);
-      setRoots(runsRes.roots);
-      if (runsRes.server) {
-        setServerPolicy(runsRes.server);
+
+      // Avoid replacing React state with fresh object references when nothing changed on disk.
+      const runsSig = runsRes.runs
+        .map((r) => `${r.run_key}:${r.status}:${r.last_step}:${r.updated_at}:${r.artifact_count}:${r.media_count}:${r.alert_count}`)
+        .join("|") + "::" + runsRes.metrics.join(",");
+      if (runsSig !== lastRunsSigRef.current || !initializedRef.current) {
+        lastRunsSigRef.current = runsSig;
+        setRuns(runsRes.runs);
+        setMetrics(runsRes.metrics);
+        setRoots(runsRes.roots);
       }
-      setScalars(scalRes.scalars);
-      setAlerts(scalRes.alerts || {});
+      if (runsRes.server) {
+        setServerPolicy((prev) =>
+          prev.read_only === runsRes.server!.read_only &&
+          prev.hide_code === runsRes.server!.hide_code &&
+          prev.auth_enabled === runsRes.server!.auth_enabled
+            ? prev
+            : runsRes.server!
+        );
+      }
+
+      const scalarsSig = Object.keys(scalRes.scalars)
+        .sort()
+        .map((rk) => {
+          const md = scalRes.scalars[rk] || {};
+          return (
+            rk +
+            ":" +
+            Object.keys(md)
+              .sort()
+              .map((m) => {
+                const arr = md[m];
+                const n = arr?.length || 0;
+                const first = n ? arr[0] : null;
+                const mid = n > 2 ? arr[n >> 1] : null;
+                const last = n ? arr[n - 1] : null;
+                return `${m}=${n}:${first ? `${first[0]},${first[2]}` : ""}:${mid ? `${mid[0]},${mid[2]}` : ""}:${last ? `${last[0]},${last[2]}` : ""}`;
+              })
+              .join(";")
+          );
+        })
+        .join("|");
+      if (scalarsSig !== lastScalarsSigRef.current || !initializedRef.current) {
+        lastScalarsSigRef.current = scalarsSig;
+        setScalars(scalRes.scalars);
+      }
+
+      const nextAlerts = scalRes.alerts || {};
+      const alertsSig = Object.keys(nextAlerts)
+        .sort()
+        .map((rk) => `${rk}=${nextAlerts[rk]?.length || 0}`)
+        .join("|");
+      if (alertsSig !== lastAlertsSigRef.current || !initializedRef.current) {
+        lastAlertsSigRef.current = alertsSig;
+        setAlerts(nextAlerts);
+      }
+
       setLastUpdated(scalRes.ts || runsRes.ts);
       setError(null);
 
