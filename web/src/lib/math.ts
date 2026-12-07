@@ -42,6 +42,16 @@ export function interpLinear(pts: XYPoint[], x: number): number | null {
   return p0.y + t * (p1.y - p0.y);
 }
 
+/** Convert scaled token metrics (e.g. progress/tokens_billions) back to full raw token counts. */
+export function tokenScaleFactor(metric: string | null): number {
+  if (!metric) return 1;
+  const m = metric.toLowerCase();
+  if (/(^|[\/_.-])billions?($|[\/_.-])/.test(m) || m.includes("tokens_b")) return 1e9;
+  if (/(^|[\/_.-])millions?($|[\/_.-])/.test(m) || m.includes("tokens_m")) return 1e6;
+  if (/(^|[\/_.-])thousands?($|[\/_.-])/.test(m) || m.includes("tokens_k")) return 1e3;
+  return 1;
+}
+
 /** Resolve X-coordinate for every point in a run's scalar series. */
 export function buildXYSeries(
   runScalars: Record<string, ScalarTuple[]> | undefined,
@@ -64,14 +74,16 @@ export function buildXYSeries(
   } else if (xMode === "tokens") {
     if (xMetric && runScalars[xMetric]?.length) {
       effectiveXMetric = xMetric;
-    } else if (runScalars["progress/tokens_billions"]?.length) {
-      effectiveXMetric = "progress/tokens_billions";
-      xScaleFactor = 1e9;
     } else if (runScalars["cumulative_tokens"]?.length) {
       effectiveXMetric = "cumulative_tokens";
+    } else if (runScalars["train/cumulative_tokens"]?.length) {
+      effectiveXMetric = "train/cumulative_tokens";
     } else if (runScalars["tokens"]?.length) {
       effectiveXMetric = "tokens";
+    } else if (runScalars["progress/tokens_billions"]?.length) {
+      effectiveXMetric = "progress/tokens_billions";
     }
+    xScaleFactor = tokenScaleFactor(effectiveXMetric);
   }
 
   const exactX = new Map<number, number>();

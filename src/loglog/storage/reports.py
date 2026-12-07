@@ -278,7 +278,7 @@ def freeze_report(
         },
         "view": {
             "xMode": "tokens" if any("tokens" in m for m in all_metric_names) else "step",
-            "xMetric": next((m for m in ("progress/tokens_billions", "cumulative_tokens", "tokens") if m in all_metric_names), None),
+            "xMetric": next((m for m in ("cumulative_tokens", "train/cumulative_tokens", "tokens", "progress/tokens_billions") if m in all_metric_names), None),
             "logX": True,
             "logY": True,
             "smoothAlpha": 0.0,

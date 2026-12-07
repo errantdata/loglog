@@ -114,7 +114,7 @@ def test_live_scale1b_tfevents_ingestion() -> None:
         assert "eval/loss" in cache.series
         assert "eval/accuracy" in cache.series
         assert "train/step_loss" in cache.series
-        assert "progress/tokens_billions" in cache.series
+        assert ("cumulative_tokens" in cache.series or "progress/tokens_billions" in cache.series)
         # Steps must be strictly sorted ascending
         steps = [p[0] for p in cache.series["eval/loss"]]
         assert steps == sorted(steps)

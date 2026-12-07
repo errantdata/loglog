@@ -10,11 +10,11 @@ export function detectBestTokenMetric(metrics: string[], runs: RunMeta[]): strin
     }
   }
   const preferred = [
-    "progress/tokens_billions",
     "cumulative_tokens",
+    "train/cumulative_tokens",
     "tokens",
     "train/tokens",
-    "train/cumulative_tokens",
+    "progress/tokens_billions",
   ];
   for (const p of preferred) {
     if (metrics.includes(p)) return p;
