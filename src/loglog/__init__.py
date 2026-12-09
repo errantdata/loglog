@@ -15,7 +15,7 @@ from loglog.sdk.run import DisabledRun, Run
 from loglog.sdk.summary import Summary
 from loglog.sdk.types import AlertLevel, Artifact, CustomChart, Histogram, Html, Image, Settings, Table, plot
 
-__version__ = "0.2.4"
+__version__ = "0.2.5"
 
 # Active run (literally None when inactive so `if wandb.run is not None:` works identically to W&B)
 run: Run | DisabledRun | None = None

@@ -1,5 +1,6 @@
 /**
- * Pure data-space zoom, pan, and two-finger pinch helpers for linear and log10 axes.
+ * Pure data-space zoom, pan, axis-gutter rescale, scrubber, and anisotropic
+ * two-finger pinch helpers for linear and log10 axes.
  *
  * All calculations operate in normalized coordinate space (`u = v` for linear,
  * `u = log10(v)` for log10) so zooming around a pointer or pinch midpoint feels
@@ -29,6 +30,44 @@ function isValidRange(r: AxisRange, isLog: boolean): boolean {
     r[1] > r[0] &&
     (!isLog || r[0] > 0)
   );
+}
+
+/** Map a data coordinate inside `bounds` to normalized `[0, 1]` (linear or log10). */
+export function axisValueToFrac(v: number, bounds: AxisRange, isLog: boolean): number {
+  if (!isValidRange(bounds, isLog) || !Number.isFinite(v)) return 0;
+  const bMin = fwd(bounds[0], isLog);
+  const bMax = fwd(bounds[1], isLog);
+  const bSpan = bMax - bMin;
+  if (bSpan <= 0) return 0;
+  return clamp01((fwd(v, isLog) - bMin) / bSpan);
+}
+
+/** Map a normalized `[0, 1]` fraction back to a data coordinate inside `bounds`. */
+export function axisFracToValue(frac: number, bounds: AxisRange, isLog: boolean): number {
+  if (!isValidRange(bounds, isLog) || !Number.isFinite(frac)) return bounds[0];
+  const bMin = fwd(bounds[0], isLog);
+  const bMax = fwd(bounds[1], isLog);
+  return inv(bMin + clamp01(frac) * (bMax - bMin), isLog);
+}
+
+/** Convert a normalized `[f0, f1]` window inside `bounds` into an AxisRange (or `null` if full). */
+export function fracWindowToRange(
+  f0: number,
+  f1: number,
+  bounds: AxisRange,
+  isLog: boolean
+): AxisRange | null {
+  if (!isValidRange(bounds, isLog)) return null;
+  const a = clamp01(Math.min(f0, f1));
+  const b = clamp01(Math.max(f0, f1));
+  if (b - a >= 0.995) return null;
+  const minFrac = 1e-4;
+  const loF = a;
+  const hiF = Math.min(1, Math.max(loF + minFrac, b));
+  const lo = axisFracToValue(loF, bounds, isLog);
+  const hi = axisFracToValue(hiF, bounds, isLog);
+  if (!isValidRange([lo, hi], isLog)) return null;
+  return [lo, hi];
 }
 
 /** Convert wheel delta into a symmetric positive zoom factor (< 1 zooms in, > 1 zooms out). */
@@ -90,6 +129,27 @@ export function computeZoomRange(
   const hi = inv(nextUMax, isLog);
   if (!isValidRange([lo, hi], isLog)) return cur;
   return [lo, hi];
+}
+
+/**
+ * Direct axis-gutter drag rescale (TradingView / Plotly style):
+ * `signedZoomOutPx < 0` stretches (zooms in); `signedZoomOutPx > 0` compresses (zooms out).
+ *
+ * Returns `null` when zoomed all the way back out to `bounds`.
+ */
+export function computeAxisGutterZoom(
+  start: AxisRange,
+  bounds: AxisRange,
+  signedZoomOutPx: number,
+  axisLengthPx: number,
+  isLog: boolean,
+  anchorFrac = 0.5
+): AxisRange | null {
+  if (!Number.isFinite(signedZoomOutPx)) return start;
+  const denom = Math.max(80, axisLengthPx * 0.45);
+  const clamped = Math.max(-4, Math.min(4, signedZoomOutPx / denom));
+  const factor = Math.exp(clamped);
+  return computeZoomRange(start, bounds, factor, anchorFrac, isLog);
 }
 
 /**
@@ -197,4 +257,39 @@ export function computePinchRange(
   const hi = inv(nextUMax, isLog);
   if (!isValidRange([lo, hi], isLog)) return start;
   return [lo, hi];
+}
+
+/**
+ * Compute independent X and Y pinch scale factors from two-finger vectors.
+ *
+ * - Mostly horizontal fingers (|dy| < 0.4 * |dx|) -> scales ONLY X (`factorY = 1`)
+ * - Mostly vertical fingers (|dx| < 0.4 * |dy|) -> scales ONLY Y (`factorX = 1`)
+ * - Diagonal fingers -> scales X from horizontal spread and Y from vertical spread independently
+ */
+export function computeAnisotropicPinchFactors(
+  startDx: number,
+  startDy: number,
+  curDx: number,
+  curDy: number
+): { factorX: number; factorY: number } {
+  const sAbsX = Math.abs(startDx);
+  const sAbsY = Math.abs(startDy);
+  const cAbsX = Math.abs(curDx);
+  const cAbsY = Math.abs(curDy);
+  const startDist = Math.max(24, Math.hypot(sAbsX, sAbsY));
+  const curDist = Math.max(24, Math.hypot(cAbsX, cAbsY));
+  const isoFactor = startDist / curDist;
+
+  // Predominantly horizontal gesture: rescale X cleanly without unintended Y drift
+  if (sAbsY < sAbsX * 0.4) {
+    return { factorX: isoFactor, factorY: 1 };
+  }
+  // Predominantly vertical gesture: rescale Y cleanly without unintended X drift
+  if (sAbsX < sAbsY * 0.4) {
+    return { factorX: 1, factorY: isoFactor };
+  }
+  // Diagonal gesture: independent X and Y stretch/compress
+  const factorX = sAbsX >= 28 ? Math.max(24, sAbsX) / Math.max(24, cAbsX) : isoFactor;
+  const factorY = sAbsY >= 28 ? Math.max(24, sAbsY) / Math.max(24, cAbsY) : isoFactor;
+  return { factorX, factorY };
 }

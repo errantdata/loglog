@@ -5,6 +5,7 @@ import { getRunColor, getRunDash, toLightSeriesColor } from "../lib/colors";
 import { useResolvedTheme } from "../lib/useResolvedTheme";
 import { Icon } from "./Icons";
 import { Menu, MenuItem, MenuLabel, MenuSegment, MenuSep } from "./Menu";
+import { RangeScrubber } from "./RangeScrubber";
 import {
   applyEma,
   buildPublicationSvg,
@@ -21,6 +22,8 @@ import {
   type XYPoint,
 } from "../lib/math";
 import {
+  computeAnisotropicPinchFactors,
+  computeAxisGutterZoom,
   computePanRange,
   computePinchRange,
   computeZoomRange,
@@ -29,14 +32,23 @@ import {
 } from "../lib/zoom";
 import type { AlertItem, DashboardViewConfig, PanelConfig, RunMeta, ScalarTuple, XMode } from "../lib/types";
 
-type ZoomAxes = "x" | "xy";
-type InteractionMode = "inspect" | "zoom" | "pan";
+type ZoomAxes = "x" | "y" | "xy";
+type InteractionMode = "pan" | "inspect" | "zoom";
 
 interface TouchSelectRect {
   left: number;
   top: number;
   width: number;
   height: number;
+}
+
+interface PlotBboxCss {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  totalW: number;
+  totalH: number;
 }
 
 const syncRegistry = new Map<string, uPlot.SyncPubSub>();
@@ -246,8 +258,11 @@ export function MetricChart({
   onMove,
 }: MetricChartProps) {
   const panelElRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
+  const gutterYRef = useRef<HTMLDivElement>(null);
+  const gutterXRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
   const expandedMetaRef = useRef<ComputedSeries[]>([]);
   const pointerInsideRef = useRef(false);
@@ -284,6 +299,11 @@ export function MetricChart({
   const isCoarsePointer =
     typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)").matches);
 
+  const [viewport, setViewport] = useState(() =>
+    typeof window !== "undefined"
+      ? { w: window.innerWidth, h: window.innerHeight }
+      : { w: 1280, h: 800 }
+  );
   const [width, setWidth] = useState(() =>
     typeof window !== "undefined" ? Math.max(220, Math.min(640, window.innerWidth - 40)) : 640
   );
@@ -291,30 +311,41 @@ export function MetricChart({
     typeof window !== "undefined" ? Math.max(260, window.innerHeight - 190) : 520
   );
   const [isMaximized, setIsMaximized] = useState(false);
+  const [portraitTall, setPortraitTall] = useState(false);
   const [zoomAxes, setZoomAxes] = useState<ZoomAxes>("x");
-  const [interactionMode, setInteractionMode] = useState<InteractionMode>(() =>
-    isCoarsePointer ? "inspect" : "zoom"
-  );
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>("pan");
+  const [inlineDragMode, setInlineDragMode] = useState<"pan" | "zoom">("pan");
   const [isPanning, setIsPanning] = useState(false);
+  const [activeGutter, setActiveGutter] = useState<"x" | "y" | null>(null);
+  const [plotBbox, setPlotBbox] = useState<PlotBboxCss | null>(null);
   const [touchSelect, setTouchSelect] = useState<TouchSelectRect | null>(null);
   const [mutedSeries, setMutedSeries] = useState<Record<string, boolean>>({});
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [showStatsTable, setShowStatsTable] = useState(false);
   const [hover, setHover] = useState<HoverReadout | null>(null);
   const [isZoomed, setIsZoomed] = useState(false);
+  const [isYZoomed, setIsYZoomed] = useState(false);
+  const [zoomXSnapshot, setZoomXSnapshot] = useState<AxisRange | null>(null);
 
   const isMaximizedRef = useRef(isMaximized);
   const zoomAxesRef = useRef(zoomAxes);
   const interactionModeRef = useRef(interactionMode);
+  const inlineDragModeRef = useRef(inlineDragMode);
   isMaximizedRef.current = isMaximized;
   zoomAxesRef.current = zoomAxes;
   interactionModeRef.current = interactionMode;
+  inlineDragModeRef.current = inlineDragMode;
   panelYMinRef.current = panel.yMin;
   panelYMaxRef.current = panel.yMax;
 
   const isCompact = width < 480;
+  const isPortraitMax = isMaximized && viewport.h > viewport.w && viewport.w <= 820;
+  const scrubberReserve = isMaximized ? 44 : 0;
+  const availMaxH = Math.max(200, maxStageHeight - scrubberReserve);
   const effectiveHeight = isMaximized
-    ? Math.max(200, maxStageHeight - 4)
+    ? isPortraitMax && !portraitTall
+      ? Math.round(Math.max(220, Math.min(availMaxH, width * 0.85)))
+      : availMaxH
     : isCompact
       ? Math.min(panel.height || 260, 230)
       : panel.height || 260;
@@ -760,6 +791,29 @@ export function MetricChart({
     }
   };
 
+  const syncPlotBbox = (plot: uPlot) => {
+    const dpr = devicePixelRatio || 1;
+    const next: PlotBboxCss = {
+      left: plot.bbox.left / dpr,
+      top: plot.bbox.top / dpr,
+      width: plot.bbox.width / dpr,
+      height: plot.bbox.height / dpr,
+      totalW: plot.width,
+      totalH: plot.height,
+    };
+    setPlotBbox((prev) =>
+      prev &&
+      Math.abs(prev.left - next.left) < 0.5 &&
+      Math.abs(prev.top - next.top) < 0.5 &&
+      Math.abs(prev.width - next.width) < 0.5 &&
+      Math.abs(prev.height - next.height) < 0.5 &&
+      prev.totalW === next.totalW &&
+      prev.totalH === next.totalH
+        ? prev
+        : next
+    );
+  };
+
   const applyZoomScales = (
     nextX: AxisRange | null | "keep",
     nextY: AxisRange | null | "keep"
@@ -824,13 +878,24 @@ export function MetricChart({
     }
 
     setIsZoomed(Boolean(validX || validY));
+    setIsYZoomed(Boolean(validY));
+    setZoomXSnapshot(validX ? [validX[0], validX[1]] : null);
   };
 
   const resetZoom = () => {
     applyZoomScales(null, null);
   };
 
-  const zoomBy = (factor: number, anchorFracX: number, anchorFracY: number) => {
+  const fitY = () => {
+    applyZoomScales("keep", null);
+  };
+
+  const zoomBy = (
+    factor: number,
+    anchorFracX: number,
+    anchorFracY: number,
+    axisOverride?: ZoomAxes
+  ) => {
     const plot = plotRef.current;
     if (!plot) return;
     const curXMin = plot.scales.x.min;
@@ -842,6 +907,22 @@ export function MetricChart({
     const bounds = getFullAxisBounds();
     if (!bounds.x) return;
 
+    const targetAxes: ZoomAxes =
+      axisOverride ?? (isMaximizedRef.current ? zoomAxesRef.current : "x");
+
+    if (targetAxes === "y") {
+      if (!bounds.y) return;
+      const nextY = computeZoomRange(
+        [curYMin, curYMax],
+        bounds.y,
+        factor,
+        anchorFracY,
+        effectiveLogYRef.current
+      );
+      applyZoomScales("keep", nextY);
+      return;
+    }
+
     const nextX = computeZoomRange(
       [curXMin, curXMax],
       bounds.x,
@@ -850,9 +931,8 @@ export function MetricChart({
       effectiveLogXRef.current
     );
 
-    const activeXY = isMaximizedRef.current && zoomAxesRef.current === "xy";
     let nextY: AxisRange | null | "keep";
-    if (activeXY && bounds.y) {
+    if (targetAxes === "xy" && bounds.y) {
       nextY = computeZoomRange(
         [curYMin, curYMax],
         bounds.y,
@@ -867,6 +947,30 @@ export function MetricChart({
       nextY = null;
     }
 
+    applyZoomScales(nextX, nextY);
+  };
+
+  const panByStep = (dxFrac: number, dyFrac: number) => {
+    const plot = plotRef.current;
+    if (!plot) return;
+    const curXMin = plot.scales.x.min;
+    const curXMax = plot.scales.x.max;
+    const curYMin = plot.scales.y.min;
+    const curYMax = plot.scales.y.max;
+    if (curXMin == null || curXMax == null || curYMin == null || curYMax == null) return;
+
+    const bounds = getFullAxisBounds();
+    const nextX: AxisRange | null | "keep" =
+      dxFrac !== 0 && zoomedXRef.current !== null && bounds.x
+        ? computePanRange([curXMin, curXMax], bounds.x, dxFrac, effectiveLogXRef.current)
+        : "keep";
+    const nextY: AxisRange | null | "keep" =
+      dyFrac !== 0 && zoomedYRef.current !== null && bounds.y
+        ? computePanRange([curYMin, curYMax], bounds.y, dyFrac, effectiveLogYRef.current)
+        : zoomedYRef.current !== null
+          ? "keep"
+          : null;
+    if (nextX === "keep" && nextY === "keep") return;
     applyZoomScales(nextX, nextY);
   };
 
@@ -887,9 +991,21 @@ export function MetricChart({
 
   const hasData = Boolean(aligned.data);
 
-  // Responsive ResizeObserver (measures width always, and viewport-constrained height when maximized)
+  // Track viewport size & portrait/landscape orientation changes
   useEffect(() => {
-    const el = wrapRef.current;
+    if (typeof window === "undefined") return;
+    const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  }, []);
+
+  // Responsive ResizeObserver on outer stage (zero feedback loop when portrait aspect is clamped)
+  useEffect(() => {
+    const el = stageRef.current;
     if (!el) return;
     const measure = () => {
       const rect = el.getBoundingClientRect();
@@ -918,7 +1034,7 @@ export function MetricChart({
     };
   }, [hasData, isMaximized]);
 
-  // Body scroll lock + keyboard shortcuts while maximized
+  // Body scroll lock + keyboard shortcuts (zoom, pan with arrows, Esc) while maximized
   useEffect(() => {
     if (!isMaximized) return;
     const prevOverflow = document.body.style.overflow;
@@ -941,6 +1057,7 @@ export function MetricChart({
         return;
       }
       if (isEditable || e.metaKey || e.ctrlKey || e.altKey) return;
+      const panStep = e.shiftKey ? 0.04 : 0.15;
       if (e.key === "+" || e.key === "=") {
         e.preventDefault();
         stepZoom("in");
@@ -950,6 +1067,18 @@ export function MetricChart({
       } else if (e.key === "0" || e.key === "r" || e.key === "R") {
         e.preventDefault();
         resetZoom();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        panByStep(-panStep, 0);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        panByStep(panStep, 0);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        panByStep(0, panStep);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        panByStep(0, -panStep);
       }
     };
 
@@ -959,6 +1088,131 @@ export function MetricChart({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [isMaximized]);
+
+  // Non-passive wheel listeners on the X & Y axis gutters so scrolling over an axis rescales only that axis
+  useEffect(() => {
+    const gy = gutterYRef.current;
+    const gx = gutterXRef.current;
+    const onWheelY = (e: WheelEvent) => {
+      const isPinch = Boolean(e.ctrlKey || e.metaKey);
+      if (!isMaximizedRef.current && !isPinch) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = gy!.getBoundingClientRect();
+      const anchorY = rect.height > 0 ? 1 - (e.clientY - rect.top) / rect.height : 0.5;
+      zoomBy(wheelDeltaToZoomFactor(e.deltaY, e.deltaMode, isPinch), 0.5, anchorY, "y");
+    };
+    const onWheelX = (e: WheelEvent) => {
+      const isPinch = Boolean(e.ctrlKey || e.metaKey);
+      if (!isMaximizedRef.current && !isPinch) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = gx!.getBoundingClientRect();
+      const anchorX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      zoomBy(wheelDeltaToZoomFactor(e.deltaY, e.deltaMode, isPinch), anchorX, 0.5, "x");
+    };
+    gy?.addEventListener("wheel", onWheelY, { passive: false });
+    gx?.addEventListener("wheel", onWheelX, { passive: false });
+    return () => {
+      gy?.removeEventListener("wheel", onWheelY);
+      gx?.removeEventListener("wheel", onWheelX);
+    };
+  }, [hasData, plotBbox !== null]);
+
+  // Pointer-capture drag & double-tap/click handler for direct Y-axis & X-axis gutter rescaling
+  const gutterLastTapRef = useRef<{ axis: "x" | "y"; time: number } | null>(null);
+  const handleGutterPointerDown = (axis: "x" | "y", e: PointerEvent) => {
+    // Keep inline mobile touch scrolling untouched; enable touch axis-gutter drag while maximized.
+    if (e.pointerType === "touch" && !isMaximizedRef.current) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+
+    const plot = plotRef.current;
+    if (!plot) return;
+    const curXMin = plot.scales.x.min;
+    const curXMax = plot.scales.x.max;
+    const curYMin = plot.scales.y.min;
+    const curYMax = plot.scales.y.max;
+    if (curXMin == null || curXMax == null || curYMin == null || curYMax == null) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const now = Date.now();
+    if (
+      gutterLastTapRef.current &&
+      gutterLastTapRef.current.axis === axis &&
+      now - gutterLastTapRef.current.time < 300
+    ) {
+      gutterLastTapRef.current = null;
+      if (axis === "y") fitY();
+      else applyZoomScales(null, "keep");
+      return;
+    }
+    gutterLastTapRef.current = { axis, time: now };
+
+    const target = e.currentTarget as HTMLElement;
+    const rect = target.getBoundingClientRect();
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const startX: AxisRange = [curXMin, curXMax];
+    const startY: AxisRange = [curYMin, curYMax];
+    const bounds = getFullAxisBounds();
+    const pid = e.pointerId;
+
+    setActiveGutter(axis);
+    try {
+      target.setPointerCapture(pid);
+    } catch {
+      // Ignore
+    }
+
+    const onMove = (me: PointerEvent) => {
+      if (me.pointerId !== pid) return;
+      me.preventDefault();
+      if (axis === "y" && bounds.y) {
+        // Drag UP (negative dy) stretches/zooms IN; drag DOWN compresses/zooms OUT
+        const dy = me.clientY - startClientY;
+        const nextY = computeAxisGutterZoom(
+          startY,
+          bounds.y,
+          dy,
+          rect.height,
+          effectiveLogYRef.current,
+          0.5
+        );
+        applyZoomScales("keep", nextY);
+      } else if (axis === "x" && bounds.x) {
+        // Drag RIGHT (positive dx) stretches/zooms IN; drag LEFT compresses/zooms OUT
+        const dx = me.clientX - startClientX;
+        const nextX = computeAxisGutterZoom(
+          startX,
+          bounds.x,
+          -dx,
+          rect.width,
+          effectiveLogXRef.current,
+          0.5
+        );
+        applyZoomScales(nextX, zoomedYRef.current !== null ? "keep" : null);
+      }
+    };
+
+    const onEnd = (ue: PointerEvent) => {
+      if (ue.pointerId !== pid) return;
+      target.removeEventListener("pointermove", onMove);
+      target.removeEventListener("pointerup", onEnd);
+      target.removeEventListener("pointercancel", onEnd);
+      setActiveGutter(null);
+      try {
+        target.releasePointerCapture(pid);
+      } catch {
+        // Ignore
+      }
+    };
+
+    target.addEventListener("pointermove", onMove);
+    target.addEventListener("pointerup", onEnd);
+    target.addEventListener("pointercancel", onEnd);
+  };
 
   // Build uPlot instance ONLY when structural options or series membership change
   useEffect(() => {
@@ -973,6 +1227,8 @@ export function MetricChart({
       zoomedYRef.current = null;
       lastCursorXRef.current = null;
       setIsZoomed(false);
+      setIsYZoomed(false);
+      setZoomXSnapshot(null);
       setHover(null);
     }
 
@@ -981,6 +1237,7 @@ export function MetricChart({
     yLimitsKeyRef.current = yLimitsKey;
     if (yLimitsChanged) {
       zoomedYRef.current = null;
+      setIsYZoomed(false);
     }
 
     const savedZoomX = zoomedXRef.current;
@@ -996,6 +1253,9 @@ export function MetricChart({
     const curAligned = alignedRef.current;
     if (!seriesStructureKey || !curAligned.data || !curAligned.expanded.length) {
       setIsZoomed(false);
+      setIsYZoomed(false);
+      setZoomXSnapshot(null);
+      setPlotBbox(null);
       setHover(null);
       return;
     }
@@ -1029,8 +1289,12 @@ export function MetricChart({
       ? "10px ui-monospace, SFMono-Regular, Menlo, monospace"
       : "11px ui-monospace, SFMono-Regular, Menlo, monospace";
 
-    const allowMouseDragZoom =
-      !isCoarsePointer && (!isMaximizedRef.current || interactionModeRef.current === "zoom");
+    const hasSavedZoom = Boolean(savedZoomX || savedZoomY);
+    const wantMouseBoxZoom =
+      !isCoarsePointer &&
+      (isMaximizedRef.current
+        ? interactionModeRef.current === "zoom" || (interactionModeRef.current === "pan" && !hasSavedZoom)
+        : !hasSavedZoom || inlineDragModeRef.current === "zoom");
 
     const opts: uPlot.Options = {
       width: Math.max(200, width),
@@ -1051,8 +1315,8 @@ export function MetricChart({
         // Box selection handled via hooks.setSelect so X & Y coords are mapped atomically before either scale mutates.
         drag: {
           setScale: false,
-          x: allowMouseDragZoom,
-          y: allowMouseDragZoom && isMaximizedRef.current && zoomAxesRef.current === "xy",
+          x: wantMouseBoxZoom && (!isMaximizedRef.current || zoomAxesRef.current !== "y"),
+          y: wantMouseBoxZoom && isMaximizedRef.current && (zoomAxesRef.current === "xy" || zoomAxesRef.current === "y"),
           dist: 8,
         },
       },
@@ -1120,9 +1384,9 @@ export function MetricChart({
             const dpr = devicePixelRatio || 1;
             const bw = u.bbox.width / dpr;
             const bh = u.bbox.height / dpr;
-            const isXY = isMaximizedRef.current && zoomAxesRef.current === "xy";
-            const hasX = sw >= 6 && bw > 0;
-            const hasY = isXY && sh >= 6 && bh > 0;
+            const modeAxes: ZoomAxes = isMaximizedRef.current ? zoomAxesRef.current : "x";
+            const hasX = modeAxes !== "y" && sw >= 6 && bw > 0;
+            const hasY = (modeAxes === "xy" || modeAxes === "y") && sh >= 6 && bh > 0;
             const x0 = hasX ? u.posToVal(left, "x") : null;
             const x1 = hasX ? u.posToVal(left + sw, "x") : null;
             const y0 = hasY ? u.posToVal(top + sh, "y") : null;
@@ -1132,7 +1396,7 @@ export function MetricChart({
               const nextY: AxisRange | null | "keep" =
                 y0 !== null && y1 !== null && y1 > y0
                   ? [y0, y1]
-                  : isXY
+                  : modeAxes === "xy"
                     ? "keep"
                     : zoomedYRef.current !== null
                       ? "keep"
@@ -1155,8 +1419,11 @@ export function MetricChart({
               const curSpan = Math.max(0, curMax - curMin);
               const zoomedX = curSpan < fullSpan * 0.96;
               zoomedXRef.current = zoomedX ? [curMin, curMax] : null;
+              setZoomXSnapshot(zoomedX ? [curMin, curMax] : null);
               setIsZoomed(zoomedX || zoomedYRef.current !== null);
+              setIsYZoomed(zoomedYRef.current !== null);
             } else if (key === "y" && zoomedYRef.current === null) {
+              setIsYZoomed(false);
               setIsZoomed(zoomedXRef.current !== null);
             }
           },
@@ -1229,18 +1496,23 @@ export function MetricChart({
         });
         isExplicitScaleRef.current = false;
         setIsZoomed(true);
+        setIsYZoomed(Boolean(validSavedY));
+        setZoomXSnapshot(validSavedX ? [validSavedX[0], validSavedX[1]] : null);
       } else {
         setIsZoomed(false);
+        setIsYZoomed(false);
+        setZoomXSnapshot(null);
       }
       if (savedX !== null) {
         restoreCursorAtSavedX(plot, savedX, savedTop);
       }
+      syncPlotBbox(plot);
     } finally {
       isExplicitScaleRef.current = false;
       isUpdatingDataRef.current = false;
     }
 
-    // Native dynamic wheel zoom, desktop drag-pan, and mobile 2-finger pinch/pan + 1-finger modes
+    // Native dynamic wheel zoom, smart desktop drag-pan/box-zoom, and anisotropic mobile pinch/pan
     const over = plot.over;
 
     const onWheel = (e: WheelEvent) => {
@@ -1256,9 +1528,53 @@ export function MetricChart({
 
     let activePanCleanup: (() => void) | null = null;
     const onMouseDownCapture = (e: MouseEvent) => {
-      const wantPan =
-        e.button === 1 ||
-        (e.button === 0 && (e.shiftKey || (isMaximizedRef.current && interactionModeRef.current === "pan")));
+      const hasAnyZoom = zoomedXRef.current !== null || zoomedYRef.current !== null;
+      const inMax = isMaximizedRef.current;
+      const mode = interactionModeRef.current;
+
+      // Determine whether this left/middle drag should pan vs box-zoom:
+      //  - Middle-click always pans.
+      //  - In Pan mode (maximized OR zoomed inline): left-drag pans when zoomed, Shift+drag box-zooms.
+      //  - In Box mode: left-drag box-zooms, Shift+drag pans.
+      let wantPan = e.button === 1;
+      let forceShiftBoxZoom = false;
+      if (e.button === 0) {
+        if (inMax) {
+          if (mode === "pan") {
+            if (hasAnyZoom && !e.shiftKey) wantPan = true;
+            else if (hasAnyZoom && e.shiftKey) forceShiftBoxZoom = true;
+          } else if (mode === "zoom") {
+            if (e.shiftKey && hasAnyZoom) wantPan = true;
+          }
+        } else if (hasAnyZoom) {
+          if (inlineDragModeRef.current === "pan") {
+            if (!e.shiftKey) wantPan = true;
+            else forceShiftBoxZoom = true;
+          } else if (e.shiftKey) {
+            wantPan = true;
+          }
+        }
+      }
+
+      if (forceShiftBoxZoom && plot.cursor.drag) {
+        // Temporarily enable uPlot box-drag for this Shift+drag gesture and restore on release
+        const prevX = plot.cursor.drag.x;
+        const prevY = plot.cursor.drag.y;
+        plot.cursor.drag.x = !inMax || zoomAxesRef.current !== "y";
+        plot.cursor.drag.y = inMax && (zoomAxesRef.current === "xy" || zoomAxesRef.current === "y");
+        window.addEventListener(
+          "mouseup",
+          () => {
+            if (plot.cursor.drag) {
+              plot.cursor.drag.x = prevX;
+              plot.cursor.drag.y = prevY;
+            }
+          },
+          { once: true }
+        );
+        return;
+      }
+
       if (!wantPan) return;
 
       e.preventDefault();
@@ -1311,6 +1627,8 @@ export function MetricChart({
           kind: "pinch";
           startMidX: number;
           startMidY: number;
+          startDx: number;
+          startDy: number;
           startDist: number;
           startX: AxisRange;
           startY: AxisRange;
@@ -1347,12 +1665,16 @@ export function MetricChart({
       }
       const t0 = touches[0];
       const t1 = touches[1];
+      const startDx = t1.clientX - t0.clientX;
+      const startDy = t1.clientY - t0.clientY;
       setTouchSelect(null);
       gesture = {
         kind: "pinch",
         startMidX: (t0.clientX + t1.clientX) / 2,
         startMidY: (t0.clientY + t1.clientY) / 2,
-        startDist: Math.max(20, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)),
+        startDx,
+        startDy,
+        startDist: Math.max(24, Math.hypot(startDx, startDy)),
         startX: [curXMin, curXMax],
         startY: [curYMin, curYMax],
         rect: over.getBoundingClientRect(),
@@ -1376,6 +1698,8 @@ export function MetricChart({
         const curYMax = plot.scales.y.max;
         if (curXMin == null || curXMax == null || curYMin == null || curYMax == null) return;
         const mode = interactionModeRef.current;
+        const hadZoomX = zoomedXRef.current !== null;
+        const hadZoomY = zoomedYRef.current !== null;
         gesture = {
           kind: "one",
           mode,
@@ -1383,13 +1707,13 @@ export function MetricChart({
           startClientY: t.clientY,
           startX: [curXMin, curXMax],
           startY: [curYMin, curYMax],
-          hadZoomX: zoomedXRef.current !== null,
-          hadZoomY: zoomedYRef.current !== null,
+          hadZoomX,
+          hadZoomY,
           rect,
           moved: false,
           box: null,
         };
-        if (mode === "inspect") {
+        if (mode === "inspect" || (mode === "pan" && !hadZoomX && !hadZoomY)) {
           const lx = Math.max(0, Math.min(rect.width, t.clientX - rect.left));
           const ly = Math.max(0, Math.min(rect.height, t.clientY - rect.top));
           plot.setCursor({ left: lx, top: ly }, true);
@@ -1409,40 +1733,80 @@ export function MetricChart({
         const t1 = e.touches[1];
         const curMidX = (t0.clientX + t1.clientX) / 2;
         const curMidY = (t0.clientY + t1.clientY) / 2;
-        const curDist = Math.max(20, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
-        const zoomFactor = gesture.startDist / curDist;
+        const curDx = t1.clientX - t0.clientX;
+        const curDy = t1.clientY - t0.clientY;
+        const curDist = Math.max(24, Math.hypot(curDx, curDy));
+        const isoFactor = gesture.startDist / curDist;
         const { rect } = gesture;
         const bounds = getFullAxisBounds();
         if (!bounds.x) return;
 
+        const modeAxes = zoomAxesRef.current;
         const startMidFracX = rect.width > 0 ? (gesture.startMidX - rect.left) / rect.width : 0.5;
         const curMidFracX = rect.width > 0 ? (curMidX - rect.left) / rect.width : 0.5;
+        const startMidFracY = rect.height > 0 ? 1 - (gesture.startMidY - rect.top) / rect.height : 0.5;
+        const curMidFracY = rect.height > 0 ? 1 - (curMidY - rect.top) / rect.height : 0.5;
+
+        if (modeAxes === "y") {
+          if (!bounds.y) return;
+          const nextY = computePinchRange(
+            gesture.startY,
+            bounds.y,
+            startMidFracY,
+            curMidFracY,
+            isoFactor,
+            effectiveLogYRef.current
+          );
+          // Allow simultaneous horizontal 2-finger pan if X is already zoomed
+          const nextX: AxisRange | null | "keep" =
+            zoomedXRef.current !== null
+              ? computePinchRange(gesture.startX, bounds.x, startMidFracX, curMidFracX, 1, effectiveLogXRef.current)
+              : null;
+          applyZoomScales(nextX, nextY);
+          return;
+        }
+
+        if (modeAxes === "xy" && bounds.y) {
+          const { factorX, factorY } = computeAnisotropicPinchFactors(
+            gesture.startDx,
+            gesture.startDy,
+            curDx,
+            curDy
+          );
+          const nextX = computePinchRange(
+            gesture.startX,
+            bounds.x,
+            startMidFracX,
+            curMidFracX,
+            factorX,
+            effectiveLogXRef.current
+          );
+          const nextY =
+            factorY !== 1 || zoomedYRef.current !== null
+              ? computePinchRange(
+                  gesture.startY,
+                  bounds.y,
+                  startMidFracY,
+                  curMidFracY,
+                  factorY,
+                  effectiveLogYRef.current
+                )
+              : null;
+          applyZoomScales(nextX, nextY);
+          return;
+        }
+
+        // Default X mode: pinch rescales X and pans X smoothly; Y auto-refits unless manually zoomed
         const nextX = computePinchRange(
           gesture.startX,
           bounds.x,
           startMidFracX,
           curMidFracX,
-          zoomFactor,
+          isoFactor,
           effectiveLogXRef.current
         );
-
-        let nextY: AxisRange | null | "keep";
-        if (zoomAxesRef.current === "xy" && bounds.y) {
-          const startMidFracY = rect.height > 0 ? 1 - (gesture.startMidY - rect.top) / rect.height : 0.5;
-          const curMidFracY = rect.height > 0 ? 1 - (curMidY - rect.top) / rect.height : 0.5;
-          nextY = computePinchRange(
-            gesture.startY,
-            bounds.y,
-            startMidFracY,
-            curMidFracY,
-            zoomFactor,
-            effectiveLogYRef.current
-          );
-        } else if (zoomedYRef.current !== null) {
-          nextY = nextX === null && zoomFactor > 1 ? null : "keep";
-        } else {
-          nextY = null;
-        }
+        const nextY: AxisRange | null | "keep" =
+          zoomedYRef.current !== null ? (nextX === null && isoFactor > 1 ? null : "keep") : null;
         applyZoomScales(nextX, nextY);
         return;
       }
@@ -1454,12 +1818,12 @@ export function MetricChart({
         const moveDist = Math.hypot(t.clientX - gesture.startClientX, t.clientY - gesture.startClientY);
         if (moveDist > 6) gesture.moved = true;
 
-        if (mode === "inspect") {
+        if (mode === "inspect" || (mode === "pan" && !gesture.hadZoomX && !gesture.hadZoomY)) {
+          // Inspect mode (or unzoomed Pan mode): scrub precision comparison crosshair smoothly
           const lx = Math.max(0, Math.min(rect.width, t.clientX - rect.left));
           const ly = Math.max(0, Math.min(rect.height, t.clientY - rect.top));
           plot.setCursor({ left: lx, top: ly }, true);
         } else if (mode === "pan") {
-          if (!gesture.hadZoomX && !gesture.hadZoomY) return;
           const bounds = getFullAxisBounds();
           const dxFrac = rect.width > 0 ? -(t.clientX - gesture.startClientX) / rect.width : 0;
           const dyFrac = rect.height > 0 ? (t.clientY - gesture.startClientY) / rect.height : 0;
@@ -1473,15 +1837,15 @@ export function MetricChart({
               : null;
           applyZoomScales(nextX, nextY);
         } else if (mode === "zoom" && gesture.moved) {
-          const isXY = zoomAxesRef.current === "xy";
+          const modeAxes = zoomAxesRef.current;
           const sx = Math.max(0, Math.min(rect.width, gesture.startClientX - rect.left));
           const sy = Math.max(0, Math.min(rect.height, gesture.startClientY - rect.top));
           const cx = Math.max(0, Math.min(rect.width, t.clientX - rect.left));
           const cy = Math.max(0, Math.min(rect.height, t.clientY - rect.top));
-          const selLeft = Math.min(sx, cx);
-          const selW = Math.abs(cx - sx);
-          const selTop = isXY ? Math.min(sy, cy) : 0;
-          const selH = isXY ? Math.abs(cy - sy) : rect.height;
+          const selLeft = modeAxes === "y" ? 0 : Math.min(sx, cx);
+          const selW = modeAxes === "y" ? rect.width : Math.abs(cx - sx);
+          const selTop = modeAxes === "x" ? 0 : Math.min(sy, cy);
+          const selH = modeAxes === "x" ? rect.height : Math.abs(cy - sy);
           gesture.box = { left: selLeft, top: selTop, width: selW, height: selH };
           const dpr = devicePixelRatio || 1;
           setTouchSelect({
@@ -1506,9 +1870,9 @@ export function MetricChart({
         setTouchSelect(null);
 
         if (g.mode === "zoom" && g.box) {
-          const isXY = zoomAxesRef.current === "xy";
-          const hasX = g.box.width >= 12;
-          const hasY = isXY && g.box.height >= 12;
+          const modeAxes = zoomAxesRef.current;
+          const hasX = modeAxes !== "y" && g.box.width >= 12;
+          const hasY = (modeAxes === "xy" || modeAxes === "y") && g.box.height >= 12;
           const x0 = hasX ? plot.posToVal(g.box.left, "x") : null;
           const x1 = hasX ? plot.posToVal(g.box.left + g.box.width, "x") : null;
           const y0 = hasY ? plot.posToVal(g.box.top + g.box.height, "y") : null;
@@ -1517,7 +1881,7 @@ export function MetricChart({
             const nextY: AxisRange | null | "keep" =
               y0 !== null && y1 !== null && y1 > y0
                 ? [y0, y1]
-                : isXY
+                : modeAxes === "xy"
                   ? "keep"
                   : zoomedYRef.current !== null
                     ? "keep"
@@ -1589,17 +1953,20 @@ export function MetricChart({
     pctFraction,
   ]);
 
-  // Update uPlot's mouse drag config in place when toggling maximize, mode, or X/XY axes
+  // Update uPlot's mouse drag config in place when toggling maximize, zoom state, mode, or X/Y/XY axes
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot || !plot.cursor.drag) return;
-    const allowMouseDragZoom =
-      !isCoarsePointer && (!isMaximized || interactionMode === "zoom");
-    plot.cursor.drag.x = allowMouseDragZoom;
-    plot.cursor.drag.y = allowMouseDragZoom && isMaximized && zoomAxes === "xy";
+    const wantMouseBoxZoom =
+      !isCoarsePointer &&
+      (isMaximized
+        ? interactionMode === "zoom" || (interactionMode === "pan" && !isZoomed)
+        : !isZoomed || inlineDragMode === "zoom");
+    plot.cursor.drag.x = wantMouseBoxZoom && (!isMaximized || zoomAxes !== "y");
+    plot.cursor.drag.y = wantMouseBoxZoom && isMaximized && (zoomAxes === "xy" || zoomAxes === "y");
     plot.cursor.drag.dist = 8;
     plot.cursor.drag.setScale = false;
-  }, [isMaximized, interactionMode, zoomAxes, seriesStructureKey]);
+  }, [isMaximized, interactionMode, inlineDragMode, isZoomed, zoomAxes, seriesStructureKey]);
 
   // In-place live data update: swaps data without tearing down uPlot, preserving X & Y zoom and cursor!
   useEffect(() => {
@@ -1664,6 +2031,7 @@ export function MetricChart({
     isUpdatingDataRef.current = true;
     try {
       plot.setSize({ width: nextW, height: nextH });
+      syncPlotBbox(plot);
       if (savedX !== null) {
         restoreCursorAtSavedX(plot, savedX, savedTop);
       }
@@ -1809,6 +2177,39 @@ export function MetricChart({
   const anyMuted = computedSeries.some((s) => mutedSeries[s.id]);
   const visiblePrimarySeries = computedSeries.filter((s) => !mutedSeries[s.id]);
 
+  const scrubberSeries = useMemo(
+    () =>
+      visiblePrimarySeries.map((s) => ({
+        id: s.id,
+        color: s.color,
+        pts: aligned.filteredPtsById.get(s.id) ?? [],
+      })),
+    [visiblePrimarySeries, aligned.filteredPtsById]
+  );
+
+  const scrubberFullX = useMemo(
+    () => getDefaultXBounds(aligned.fullXRange, effectiveLogX),
+    [aligned.fullXRange, effectiveLogX]
+  );
+
+  const scrubberFullY = useMemo(
+    () =>
+      aligned.fullYRange
+        ? getDefaultYBounds(
+            aligned.fullYRange[0],
+            aligned.fullYRange[1],
+            effectiveLogY,
+            panel.yMin,
+            panel.yMax
+          )
+        : null,
+    [aligned.fullYRange, effectiveLogY, panel.yMin, panel.yMax]
+  );
+
+  const canGrabPlot =
+    isZoomed &&
+    (isMaximized ? interactionMode === "pan" : !isCoarsePointer && inlineDragMode === "pan");
+
   const formatSample = (sample: SampledPoint | null | undefined, fallback: number | null): string => {
     if (hover) {
       if (!sample) return "—";
@@ -1836,7 +2237,7 @@ export function MetricChart({
       )}
       <div
         ref={panelElRef}
-        class={`panel ${isMaximized ? "maximized" : ""}`}
+        class={`panel ${isMaximized ? "maximized" : ""} ${isPortraitMax && !portraitTall ? "portrait-clamped" : ""} ${activeGutter ? `gutter-drag-${activeGutter}` : ""}`}
         role={isMaximized ? "dialog" : undefined}
         aria-modal={isMaximized ? true : undefined}
         aria-label={isMaximized ? `${panel.title} — maximized chart` : undefined}
@@ -1859,14 +2260,48 @@ export function MetricChart({
         {/* Minimal header: every option lives in a menu named after its contents. */}
         <div class="panel-tools">
           {isZoomed && !isMaximized && (
-            <button
-              type="button"
-              class="btn menu-trigger primary"
-              onClick={resetZoom}
-              title="Reset zoom (or double-click chart)"
-            >
-              Reset zoom
-            </button>
+            <>
+              {!isCoarsePointer && (
+                <div class="pill-group inline-drag-toggle" role="group" aria-label="Drag mode while zoomed">
+                  <button
+                    type="button"
+                    class={`btn xs ${inlineDragMode === "pan" ? "active" : ""}`}
+                    aria-pressed={inlineDragMode === "pan"}
+                    title="Drag to move around zoomed plot (Shift+drag to box-zoom)"
+                    onClick={() => setInlineDragMode("pan")}
+                  >
+                    Pan
+                  </button>
+                  <button
+                    type="button"
+                    class={`btn xs ${inlineDragMode === "zoom" ? "active" : ""}`}
+                    aria-pressed={inlineDragMode === "zoom"}
+                    title="Drag to box-zoom deeper (Shift+drag to pan)"
+                    onClick={() => setInlineDragMode("zoom")}
+                  >
+                    Box
+                  </button>
+                </div>
+              )}
+              {isYZoomed && (
+                <button
+                  type="button"
+                  class="btn menu-trigger"
+                  onClick={fitY}
+                  title="Auto-fit Y axis to visible X range"
+                >
+                  Fit Y
+                </button>
+              )}
+              <button
+                type="button"
+                class="btn menu-trigger primary"
+                onClick={resetZoom}
+                title="Reset zoom (or double-click chart)"
+              >
+                Reset zoom
+              </button>
+            </>
           )}
 
           {canCustomize && (
@@ -2107,9 +2542,23 @@ export function MetricChart({
             <div class="pill-group" role="group" aria-label="Pointer interaction mode">
               <button
                 type="button"
+                class={`btn xs ${interactionMode === "pan" ? "active" : ""}`}
+                aria-pressed={interactionMode === "pan"}
+                title={
+                  isCoarsePointer
+                    ? "Drag to pan when zoomed · Tap to pin cursor · 2-finger pinch zooms"
+                    : "Drag to pan when zoomed (Shift+drag to box-zoom) · Hover inspects"
+                }
+                onClick={() => setInteractionMode("pan")}
+              >
+                <Icon name="move" size={12} />
+                <span>Pan</span>
+              </button>
+              <button
+                type="button"
                 class={`btn xs ${interactionMode === "inspect" ? "active" : ""}`}
                 aria-pressed={interactionMode === "inspect"}
-                title="Scrub comparison crosshair without box-zooming (2-finger pinch/drag still zooms)"
+                title="Scrub comparison crosshair without panning or box-zooming (2-finger pinch still zooms)"
                 onClick={() => setInteractionMode("inspect")}
               >
                 <Icon name="crosshair" size={12} />
@@ -2119,21 +2568,11 @@ export function MetricChart({
                 type="button"
                 class={`btn xs ${interactionMode === "zoom" ? "active" : ""}`}
                 aria-pressed={interactionMode === "zoom"}
-                title="Drag to zoom into a selected region"
+                title="Drag to box-zoom into a selected region (Shift+drag to pan)"
                 onClick={() => setInteractionMode("zoom")}
               >
                 <Icon name="selectBox" size={12} />
                 <span>Box</span>
-              </button>
-              <button
-                type="button"
-                class={`btn xs ${interactionMode === "pan" ? "active" : ""}`}
-                aria-pressed={interactionMode === "pan"}
-                title="Drag to pan across the zoomed plot"
-                onClick={() => setInteractionMode("pan")}
-              >
-                <Icon name="move" size={12} />
-                <span>Pan</span>
               </button>
             </div>
 
@@ -2149,9 +2588,22 @@ export function MetricChart({
               </button>
               <button
                 type="button"
+                class={`btn xs ${zoomAxes === "y" ? "active" : ""}`}
+                aria-pressed={zoomAxes === "y"}
+                title="Rescale Y axis independently without changing X"
+                onClick={() => setZoomAxes("y")}
+              >
+                Y
+              </button>
+              <button
+                type="button"
                 class={`btn xs ${zoomAxes === "xy" ? "active" : ""}`}
                 aria-pressed={zoomAxes === "xy"}
-                title="Zoom both X and Y axes freely in 2D"
+                title={
+                  isCoarsePointer
+                    ? "Independent 2D zoom — pinch horizontally for X, vertically for Y, diagonally for both"
+                    : "Zoom both X and Y axes freely in 2D"
+                }
                 onClick={() => setZoomAxes("xy")}
               >
                 XY
@@ -2177,6 +2629,16 @@ export function MetricChart({
               >
                 <Icon name="zoomIn" size={13} />
               </button>
+              {isYZoomed && (
+                <button
+                  type="button"
+                  class="btn xs"
+                  title="Auto-fit Y axis to the visible X window (or double-click Y axis)"
+                  onClick={fitY}
+                >
+                  Fit Y
+                </button>
+              )}
               <button
                 type="button"
                 class={`btn xs ${isZoomed ? "primary" : ""}`}
@@ -2187,12 +2649,35 @@ export function MetricChart({
                 Reset
               </button>
             </div>
+
+            {isPortraitMax && (
+              <div class="pill-group" role="group" aria-label="Portrait plot aspect ratio">
+                <button
+                  type="button"
+                  class={`btn xs ${!portraitTall ? "active" : ""}`}
+                  aria-pressed={!portraitTall}
+                  title="Balanced aspect ratio for portrait screens"
+                  onClick={() => setPortraitTall(false)}
+                >
+                  Fit
+                </button>
+                <button
+                  type="button"
+                  class={`btn xs ${portraitTall ? "active" : ""}`}
+                  aria-pressed={portraitTall}
+                  title="Stretch plot to full screen height"
+                  onClick={() => setPortraitTall(true)}
+                >
+                  Tall
+                </button>
+              </div>
+            )}
           </div>
 
           <span class="max-zoom-hint">
             {isCoarsePointer
-              ? "Pinch to zoom · 2-finger drag to pan · Double-tap to reset"
-              : "Scroll to zoom · Shift+drag to pan · Double-click to reset"}
+              ? "Drag to pan · Pinch to zoom · Drag X/Y axis ticks to rescale · Double-tap to reset"
+              : "Scroll to zoom · Drag or arrows to pan · Drag X/Y axis ticks to rescale · Double-click to reset"}
           </span>
         </div>
       )}
@@ -2307,7 +2792,8 @@ export function MetricChart({
         </div>
       )}
 
-      {/* Plot Canvas + Exact Vertical-Line Intersection Dots + Floating Crosshair Tooltip */}
+      {/* Plot Stage: Canvas + Direct Axis-Gutter Rescale Zones + Exact Dots + Tooltip + Maximized X Scrubber */}
+      <div ref={stageRef} class="panel-max-stage">
       {!aligned.data ? (
         <div class="chart-empty" style={{ height: `${effectiveHeight}px` }}>
           {panel.kind === "delta" && runs.length < 2
@@ -2317,9 +2803,10 @@ export function MetricChart({
               : "No matching data points for current axis/filter"}
         </div>
       ) : (
+        <>
         <div
           ref={wrapRef}
-          class={`uplot-wrap ${isMaximized ? `mode-${interactionMode}` : ""} ${isPanning ? "panning" : ""}`}
+          class={`uplot-wrap ${canGrabPlot ? "can-pan" : ""} ${isMaximized ? `mode-${interactionMode}` : ""} ${isPanning ? "panning" : ""}`}
           onMouseEnter={() => {
             pointerInsideRef.current = true;
           }}
@@ -2330,6 +2817,38 @@ export function MetricChart({
           }}
         >
           <div ref={hostRef} />
+
+          {/* Direct draggable/scrollable Y-axis and X-axis rescale gutters */}
+          {plotBbox && plotBbox.width > 0 && plotBbox.height > 0 && (
+            <>
+              <div
+                ref={gutterYRef}
+                class={`axis-gutter axis-gutter-y ${activeGutter === "y" ? "active" : ""}`}
+                title="Drag up/down or scroll to rescale Y axis · Double-click to fit Y"
+                aria-label="Rescale Y axis"
+                style={{
+                  left: "0px",
+                  top: `${plotBbox.top}px`,
+                  width: `${Math.max(36, plotBbox.left)}px`,
+                  height: `${plotBbox.height}px`,
+                }}
+                onPointerDown={(e) => handleGutterPointerDown("y", e)}
+              />
+              <div
+                ref={gutterXRef}
+                class={`axis-gutter axis-gutter-x ${activeGutter === "x" ? "active" : ""}`}
+                title="Drag left/right or scroll to rescale X axis · Double-click to reset X"
+                aria-label="Rescale X axis"
+                style={{
+                  left: `${plotBbox.left}px`,
+                  top: `${plotBbox.top + plotBbox.height}px`,
+                  width: `${plotBbox.width}px`,
+                  height: `${Math.max(26, plotBbox.totalH - (plotBbox.top + plotBbox.height))}px`,
+                }}
+                onPointerDown={(e) => handleGutterPointerDown("x", e)}
+              />
+            </>
+          )}
 
           {/* Touch drag-zoom selection overlay (used in maximized Box mode on touch screens) */}
           {touchSelect && (
@@ -2390,7 +2909,27 @@ export function MetricChart({
             </div>
           )}
         </div>
+
+        {/* Interactive X-axis overview scrubber (aligned with plot X range while maximized) */}
+        {isMaximized && scrubberFullX && (
+          <RangeScrubber
+            series={scrubberSeries}
+            fullXBounds={scrubberFullX}
+            fullYBounds={scrubberFullY}
+            currentX={zoomXSnapshot}
+            isLogX={effectiveLogX}
+            isLogY={effectiveLogY}
+            xMode={effectiveXMode}
+            xMetric={effectiveXMetric}
+            padLeft={plotBbox ? Math.round(plotBbox.left) : 0}
+            padRight={plotBbox ? Math.max(0, Math.round(plotBbox.totalW - (plotBbox.left + plotBbox.width))) : 0}
+            onChange={(nextX) => applyZoomScales(nextX, zoomedYRef.current !== null ? "keep" : null)}
+            onReset={() => applyZoomScales(null, "keep")}
+          />
+        )}
+        </>
       )}
+      </div>
       </div>
     </div>
   );
