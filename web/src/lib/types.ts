@@ -49,6 +49,9 @@ export type XMode = "step" | "tokens" | "wall" | "metric";
 export type PanelKind = "line" | "delta" | "expression";
 export type YScaleMode = "inherit" | "linear" | "log";
 export type UnitFormat = "auto" | "nats" | "pct" | "kps" | "delta" | "raw";
+export type DeselectedRunsDisplay = "hide" | "dim";
+export type RunSortBy = "name" | "created" | "updated" | "steps" | `metric:${string}`;
+export type RunSortDir = "asc" | "desc";
 
 export interface PanelConfig {
   id: string;
@@ -89,6 +92,10 @@ export interface DashboardViewConfig {
   showRawGhost: boolean;
   baselineRunKey: string | null;
   hiddenRuns: string[];
+  deselectedRunsDisplay?: DeselectedRunsDisplay;
+  runSortBy?: RunSortBy;
+  runSortDir?: RunSortDir;
+  bundleSweeps?: boolean;
   runAliases: Record<string, string>;
   runColors: Record<string, string>;
   compactKpis: boolean;

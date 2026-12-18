@@ -28,7 +28,10 @@ export type IconName =
   | "zoomOut"
   | "move"
   | "crosshair"
-  | "selectBox";
+  | "selectBox"
+  | "layers"
+  | "arrowUp"
+  | "arrowDown";
 
 const PATHS: Record<IconName, JSX.Element> = {
   charts: (
@@ -167,6 +170,25 @@ const PATHS: Record<IconName, JSX.Element> = {
     <>
       <rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3.5 2.5" />
       <path d="M9 15l6-6" />
+    </>
+  ),
+  layers: (
+    <>
+      <path d="M12 3l9 4.5-9 4.5-9-4.5L12 3z" />
+      <path d="M3 12l9 4.5 9-4.5" />
+      <path d="M3 16.5l9 4.5 9-4.5" />
+    </>
+  ),
+  arrowUp: (
+    <>
+      <path d="M12 19V5" />
+      <path d="M6.5 10.5L12 5l5.5 5.5" />
+    </>
+  ),
+  arrowDown: (
+    <>
+      <path d="M12 5v14" />
+      <path d="M6.5 13.5L12 19l5.5-5.5" />
     </>
   ),
 };

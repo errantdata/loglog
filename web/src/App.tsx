@@ -8,6 +8,7 @@ import { LogLogLogo } from "./components/LogLogLogo";
 import { MetricChart } from "./components/MetricChart";
 import { PanelEditorModal } from "./components/PanelEditorModal";
 import { ReportComposer } from "./components/ReportComposer";
+import { RunSelector } from "./components/RunSelector";
 import { SidebarSection } from "./components/SidebarSection";
 import {
   deleteViewApi,
@@ -19,9 +20,9 @@ import {
   logoutApi,
   saveViewApi,
 } from "./lib/api";
-import { getRunColor } from "./lib/colors";
 import { buildDefaultViewConfig } from "./lib/defaults";
 import { inferUnitForMetric } from "./lib/math";
+import { defaultSortDirForKey, sortRuns } from "./lib/runs";
 import { SIDEBAR_BASE_W, SIDEBAR_RAIL_W, useSidebarLayout } from "./lib/useSidebarLayout";
 import { useResolvedTheme } from "./lib/useResolvedTheme";
 import type {
@@ -212,16 +213,25 @@ export function App() {
     return () => window.clearInterval(id);
   }, [autoRefreshSec, refreshData]);
 
+  const runSortBy = view?.runSortBy || "updated";
+  const runSortDir = view?.runSortDir || defaultSortDirForKey(runSortBy);
+  const deselectedDisplay = view?.deselectedRunsDisplay || "hide";
+
+  const sortedRuns = useMemo(
+    () => sortRuns(runs, runSortBy, runSortDir, view?.runAliases || {}),
+    [runs, runSortBy, runSortDir, view?.runAliases]
+  );
+
   const matchingRuns = useMemo(() => {
     const q = runFilter.trim();
-    if (!q) return runs;
+    if (!q) return sortedRuns;
     let re: RegExp | null = null;
     try {
       re = new RegExp(q, "i");
     } catch {
       re = null;
     }
-    return runs.filter((r) => {
+    return sortedRuns.filter((r) => {
       const hay = [
         r.name,
         view?.runAliases[r.run_key] || "",
@@ -232,12 +242,15 @@ export function App() {
       ].join(" ");
       return re ? re.test(hay) : hay.toLowerCase().includes(q.toLowerCase());
     });
-  }, [runs, runFilter, view?.runAliases]);
+  }, [sortedRuns, runFilter, view?.runAliases]);
 
   const visibleRuns = useMemo(() => {
     if (!view) return matchingRuns;
-    return matchingRuns.filter((r) => !view.hiddenRuns.includes(r.run_key));
+    const hidden = new Set(view.hiddenRuns);
+    return matchingRuns.filter((r) => !hidden.has(r.run_key));
   }, [matchingRuns, view]);
+
+  const displayedRuns = deselectedDisplay === "dim" ? matchingRuns : visibleRuns;
 
   useEffect(() => {
     if (tab !== "config") return;
@@ -691,78 +704,64 @@ export function App() {
               <SidebarSection
                 id="runs"
                 title="Runs"
-                count={matchingRuns.length === runs.length ? runs.length : `${matchingRuns.length}/${runs.length}`}
+                count={
+                  visibleRuns.length === runs.length
+                    ? runs.length
+                    : `${visibleRuns.length}/${runs.length}`
+                }
                 open={sidebar.isSectionOpen("runs")}
                 onToggle={sidebar.toggleSection}
+                actions={
+                  matchingRuns.length > 0 ? (
+                    <>
+                      <button
+                        type="button"
+                        class="btn xs ghost"
+                        disabled={visibleRuns.length === matchingRuns.length}
+                        title={runFilter.trim() ? "Select all matching runs" : "Select all runs"}
+                        onClick={() => {
+                          const keys = new Set(matchingRuns.map((r) => r.run_key));
+                          updateView((prev) => ({
+                            ...prev,
+                            hiddenRuns: prev.hiddenRuns.filter((rk) => !keys.has(rk)),
+                          }));
+                        }}
+                      >
+                        All
+                      </button>
+                      <button
+                        type="button"
+                        class="btn xs ghost"
+                        disabled={visibleRuns.length === 0}
+                        title={runFilter.trim() ? "Deselect all matching runs" : "Deselect all runs"}
+                        onClick={() => {
+                          updateView((prev) => {
+                            const next = new Set(prev.hiddenRuns);
+                            for (const r of matchingRuns) next.add(r.run_key);
+                            return { ...prev, hiddenRuns: Array.from(next) };
+                          });
+                        }}
+                      >
+                        None
+                      </button>
+                    </>
+                  ) : undefined
+                }
               >
-                {runs.length > 1 && (
-                  <input
-                    class="input full"
-                    placeholder="Filter runs (regex)…"
-                    value={runFilter}
-                    onInput={(e) => setRunFilter((e.target as HTMLInputElement).value)}
-                  />
-                )}
-                <div class="sidebar-run-list">
-                  {matchingRuns.map((r) => {
-                    const idx = Math.max(0, runs.findIndex((x) => x.run_key === r.run_key));
-                    const color = getRunColor(r.run_key, idx, currentView.runColors);
-                    const isHidden = currentView.hiddenRuns.includes(r.run_key);
-                    const isPinned = runs.length >= 2 && currentView.baselineRunKey === r.run_key;
-                    const label = currentView.runAliases[r.run_key] || r.name;
-                    return (
-                      <div key={r.run_key} class={`sidebar-run-row ${isHidden ? "hidden-run" : ""}`}>
-                        <input
-                          type="checkbox"
-                          checked={!isHidden}
-                          title={isHidden ? "Show run" : "Hide run"}
-                          aria-label={isHidden ? `Show ${label}` : `Hide ${label}`}
-                          onChange={() => {
-                            updateView({
-                              hiddenRuns: isHidden
-                                ? currentView.hiddenRuns.filter((x) => x !== r.run_key)
-                                : [...currentView.hiddenRuns, r.run_key],
-                            });
-                          }}
-                        />
-                        <label title="Change run color" class="color-swatch-wrap">
-                          <span class="color-swatch" style={{ background: color }} />
-                          <input
-                            type="color"
-                            value={color}
-                            onInput={(e) =>
-                              updateView({
-                                runColors: { ...currentView.runColors, [r.run_key]: (e.target as HTMLInputElement).value },
-                              })
-                            }
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          class="sidebar-run-name"
-                          title={`${label} (step ${r.last_step}) — click to inspect`}
-                          onClick={() => {
-                            setInspectRunKey(r.run_key);
-                            setTab("inspect");
-                          }}
-                        >
-                          {label}
-                        </button>
-                        {runs.length >= 2 && (
-                          <button
-                            class={`btn xs ${isPinned ? "active" : "ghost"}`}
-                            title={isPinned ? "Baseline for delta (Δ) panels" : "Set as baseline for delta (Δ) panels"}
-                            aria-label={isPinned ? `${label} is the baseline` : `Set ${label} as baseline`}
-                            aria-pressed={isPinned}
-                            onClick={() => updateView({ baselineRunKey: r.run_key })}
-                          >
-                            <Icon name={isPinned ? "starFilled" : "star"} size={13} />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                <RunSelector
+                  matchingRuns={matchingRuns}
+                  allRuns={runs}
+                  roots={roots}
+                  view={currentView}
+                  runFilter={runFilter}
+                  onChangeFilter={setRunFilter}
+                  onUpdateView={updateView}
+                  onInspectRun={(rk) => {
+                    setInspectRunKey(rk);
+                    setTab("inspect");
+                    if (sidebar.isMobile) sidebar.setMobileOpen(false);
+                  }}
+                />
               </SidebarSection>
 
               {/* Quick Metric Picker */}
@@ -943,9 +942,10 @@ export function App() {
 
         {/* Run KPI Strip */}
         <KpiStrip
-          runs={matchingRuns}
+          runs={displayedRuns}
           allRuns={runs}
           view={currentView}
+          hiddenCount={Math.max(0, matchingRuns.length - visibleRuns.length)}
           onPinBaseline={(rk) => updateView({ baselineRunKey: rk })}
           onToggleHidden={(rk) => {
             const exists = currentView.hiddenRuns.includes(rk);
@@ -955,6 +955,14 @@ export function App() {
                 : [...currentView.hiddenRuns, rk],
             });
           }}
+          onShowAllRuns={() => {
+            const keys = new Set(matchingRuns.map((r) => r.run_key));
+            updateView((prev) => ({
+              ...prev,
+              hiddenRuns: prev.hiddenRuns.filter((rk) => !keys.has(rk)),
+            }));
+          }}
+          onChangeDeselectedDisplay={(mode) => updateView({ deselectedRunsDisplay: mode })}
           onChangeColor={(rk, color) =>
             updateView({ runColors: { ...currentView.runColors, [rk]: color } })
           }
@@ -979,7 +987,7 @@ export function App() {
                 <MetricChart
                   key={panel.id}
                   panel={panel}
-                  runs={visibleRuns}
+                  runs={displayedRuns}
                   allRuns={runs}
                   availableMetrics={metrics}
                   scalars={scalars}

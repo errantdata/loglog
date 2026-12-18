@@ -17,6 +17,7 @@ export function KpiEditorModal({
 }: KpiEditorModalProps) {
   const [slots, setSlots] = useState<KpiSlot[]>(view.kpiSlots);
   const [compactKpis, setCompactKpis] = useState(view.compactKpis);
+  const [deselectedDisplay, setDeselectedDisplay] = useState(view.deselectedRunsDisplay || "hide");
   const [tokPerStep, setTokPerStep] = useState(view.tokPerStep ? String(view.tokPerStep) : "");
   const [totalSteps, setTotalSteps] = useState(view.totalSteps ? String(view.totalSteps) : "");
   const [newMetric, setNewMetric] = useState(availableMetrics[0] || "$step");
@@ -52,6 +53,7 @@ export function KpiEditorModal({
     onSave({
       kpiSlots: slots,
       compactKpis,
+      deselectedRunsDisplay: deselectedDisplay,
       tokPerStep: tokPerStep.trim() ? Number(tokPerStep) : null,
       totalSteps: totalSteps.trim() ? Number(totalSteps) : null,
     });
@@ -93,6 +95,15 @@ export function KpiEditorModal({
           <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
             <input type="checkbox" checked={compactKpis} onChange={(e) => setCompactKpis((e.target as HTMLInputElement).checked)} />
             <span>Compact 3-slot KPI cards</span>
+          </label>
+
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={deselectedDisplay === "dim"}
+              onChange={(e) => setDeselectedDisplay((e.target as HTMLInputElement).checked ? "dim" : "hide")}
+            />
+            <span>Show deselected runs greyed out (instead of hiding them from KPIs and charts)</span>
           </label>
 
           <div class="field">

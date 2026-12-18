@@ -921,11 +921,69 @@ button, input, select, textarea {
 }
 
 /* Sidebar Runs & Quick Metric Lists */
+.sidebar-run-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-filter-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sidebar-filter-wrap .input {
+  padding-right: 26px;
+}
+
+.sidebar-filter-clear {
+  position: absolute;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px 4px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.sidebar-filter-clear:hover {
+  color: var(--fg);
+}
+
+.sidebar-run-sort {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sidebar-run-sort .select {
+  flex: 1;
+  min-width: 0;
+}
+
+.sidebar-run-pref {
+  grid-template-columns: 56px minmax(0, 1fr);
+}
+
+.sidebar-sweep-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+}
+
 .sidebar-run-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 296px;
+  max-height: 340px;
   overflow-y: auto;
 }
 
@@ -941,8 +999,113 @@ button, input, select, textarea {
   font-size: var(--fs-md);
 }
 
+.sidebar-run-row.nested {
+  min-height: 32px;
+  padding: 3px 6px 3px 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: var(--fs-sm);
+}
+
 .sidebar-run-row.hidden-run {
   opacity: 0.45;
+}
+
+.sidebar-sweep-bundle {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.sidebar-sweep-bundle.all-hidden {
+  opacity: 0.58;
+}
+
+.sidebar-sweep-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 9px;
+  cursor: pointer;
+  user-select: none;
+  background: color-mix(in srgb, var(--surface) 72%, var(--card));
+}
+
+.sidebar-sweep-head:hover {
+  background: var(--surface);
+}
+
+.sidebar-sweep-head input[type="checkbox"] {
+  accent-color: var(--btn-active);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.sidebar-sweep-chevron {
+  color: var(--muted);
+  transition: transform 0.14s ease;
+}
+
+.sidebar-sweep-chevron.open {
+  transform: rotate(90deg);
+}
+
+.sidebar-sweep-dots {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.sidebar-sweep-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid var(--card);
+  margin-left: -2px;
+}
+
+.sidebar-sweep-dot:first-child {
+  margin-left: 0;
+}
+
+.sidebar-sweep-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sidebar-sweep-title {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-sweep-meta {
+  font-size: 10px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-sweep-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 5px 5px 10px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--card);
 }
 
 .color-swatch-wrap {
@@ -1056,10 +1219,43 @@ button, input, select, textarea {
 
 .kpi-strip-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 0 2px;
+}
+
+.kpi-strip-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kpi-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kpi-empty-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px dashed var(--border);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.kpi-empty-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .kpi-strip-title {
@@ -1684,6 +1880,15 @@ button, input, select, textarea {
   text-decoration: line-through;
 }
 
+.legend-pill.deselected {
+  opacity: 0.48;
+  border-style: dashed;
+}
+
+.legend-pill.deselected:hover {
+  opacity: 0.85;
+}
+
 .legend-swatch {
   display: inline-flex;
   align-items: center;
@@ -1809,6 +2014,10 @@ button, input, select, textarea {
   text-decoration: line-through;
 }
 
+.legend-table tr.deselected {
+  opacity: 0.5;
+}
+
 /* Floating Crosshair Tooltip */
 .chart-tooltip {
   position: absolute;
@@ -1848,6 +2057,10 @@ button, input, select, textarea {
   padding: 2px 0;
 }
 
+.chart-tooltip-row.deselected {
+  opacity: 0.52;
+}
+
 .chart-tooltip-label {
   display: inline-flex;
   align-items: center;
@@ -1885,6 +2098,12 @@ button, input, select, textarea {
   z-index: 25;
   border: 2px solid var(--card);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+
+.chart-intersect-dot.deselected {
+  width: 7px;
+  height: 7px;
+  opacity: 0.55;
 }
 
 /* uPlot theming */

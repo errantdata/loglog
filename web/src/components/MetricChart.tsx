@@ -75,6 +75,7 @@ interface ComputedSeries {
   maxY: number | null;
   lastY: number | null;
   ghost?: boolean;
+  dimmed?: boolean;
 }
 
 interface SampledPoint {
@@ -397,6 +398,9 @@ export function MetricChart({
 
   const displayName = (r: RunMeta) => view.runAliases[r.run_key] || r.name;
 
+  const hiddenRunSet = useMemo(() => new Set(view.hiddenRuns || []), [view.hiddenRuns]);
+  const dimDeselected = view.deselectedRunsDisplay === "dim";
+
   // Build plotted series list with clear labels + min/max/last stats
   const { computedSeries, alertMarkers, baselineLabel } = useMemo(() => {
     const out: ComputedSeries[] = [];
@@ -417,6 +421,7 @@ export function MetricChart({
           if (r.run_key === baseRun.run_key) continue;
           const idx = runIndexMap.get(r.run_key) ?? 0;
           const color = getRunColor(r.run_key, idx, view.runColors);
+          const isDimmed = dimDeselected && hiddenRunSet.has(r.run_key);
           const rawRunPts = buildXYSeries(
             scalars[r.run_key],
             metric,
@@ -435,6 +440,7 @@ export function MetricChart({
             dash: getRunDash(idx),
             rawPts: deltaRaw,
             pts: smoothed,
+            dimmed: isDimmed,
             ...computeSeriesStats(smoothed),
           });
         }
@@ -443,6 +449,7 @@ export function MetricChart({
       for (const r of runs) {
         const idx = runIndexMap.get(r.run_key) ?? 0;
         const color = getRunColor(r.run_key, idx, view.runColors);
+        const isDimmed = dimDeselected && hiddenRunSet.has(r.run_key);
         const rawPts = evaluateMetricExpression(
           panel.expression,
           scalars[r.run_key],
@@ -460,6 +467,7 @@ export function MetricChart({
           dash: getRunDash(idx),
           rawPts,
           pts: smoothed,
+          dimmed: isDimmed,
           ...computeSeriesStats(smoothed),
         });
       }
@@ -475,6 +483,7 @@ export function MetricChart({
           const color = singleRunMultiMetric
             ? getRunColor(`${r.run_key}::${metric}`, mIdx, {})
             : getRunColor(r.run_key, idx, view.runColors);
+          const isDimmed = dimDeselected && hiddenRunSet.has(r.run_key);
           const rawPts = buildXYSeries(
             scalars[r.run_key],
             metric,
@@ -507,6 +516,7 @@ export function MetricChart({
                 : getRunDash(idx),
             rawPts,
             pts: smoothed,
+            dimmed: isDimmed,
             ...computeSeriesStats(smoothed),
           });
         }
@@ -515,6 +525,7 @@ export function MetricChart({
 
     const markers: { x: number; title: string; level: string; color: string }[] = [];
     for (const r of runs) {
+      if (dimDeselected && hiddenRunSet.has(r.run_key)) continue;
       const rAlerts = alerts[r.run_key] || [];
       if (!rAlerts.length) continue;
       const idx = runIndexMap.get(r.run_key) ?? 0;
@@ -541,6 +552,8 @@ export function MetricChart({
     view.baselineRunKey,
     view.runAliases,
     view.runColors,
+    dimDeselected,
+    hiddenRunSet,
     resolvedTheme, // run colours are stepped per (resolved) theme
     runIndexMap,
   ]);
@@ -551,7 +564,8 @@ export function MetricChart({
   // Align into uPlot columnar arrays AND keep log-filtered sorted XY arrays per series for exact cursor sampling
   const aligned = useMemo(() => {
     const includeGhost = effectiveSmooth > 0 && (panel.showRawGhost ?? view.showRawGhost);
-    const expanded: ComputedSeries[] = [];
+    const expandedDimmed: ComputedSeries[] = [];
+    const expandedActive: ComputedSeries[] = [];
     const filteredPtsById = new Map<string, XYPoint[]>();
     const filteredRawById = new Map<string, XYPoint[]>();
 
@@ -570,11 +584,17 @@ export function MetricChart({
       const validRaw = filterValid(s.rawPts);
       filteredPtsById.set(s.id, validPts);
       filteredRawById.set(s.id, validRaw);
-      if (includeGhost && validRaw.length > 1) {
-        expanded.push({ ...s, id: `${s.id}::ghost`, pts: validRaw, ghost: true, label: `${s.label} (raw)` });
+      if (s.dimmed) {
+        expandedDimmed.push({ ...s, pts: validPts });
+      } else {
+        if (includeGhost && validRaw.length > 1) {
+          expandedActive.push({ ...s, id: `${s.id}::ghost`, pts: validRaw, ghost: true, label: `${s.label} (raw)` });
+        }
+        expandedActive.push({ ...s, pts: validPts });
       }
-      expanded.push({ ...s, pts: validPts });
     }
+    // Render dimmed (deselected) runs behind active selected curves so active curves stay crisp on top
+    const expanded = [...expandedDimmed, ...expandedActive];
 
     const xSet = new Set<number>();
     const seriesMaps: Map<number, number>[] = [];
@@ -647,7 +667,7 @@ export function MetricChart({
   const seriesStructureKey = useMemo(() => {
     if (!aligned.data || !aligned.expanded.length) return "";
     return aligned.expanded
-      .map((s) => `${s.id}:${s.color}:${(s.dash || []).join(",")}:${s.ghost ? 1 : 0}`)
+      .map((s) => `${s.id}:${s.color}:${(s.dash || []).join(",")}:${s.ghost ? 1 : 0}:${s.dimmed ? 1 : 0}`)
       .join("|");
   }, [aligned.data, aligned.expanded]);
 
@@ -1268,17 +1288,19 @@ export function MetricChart({
     // Sync by EXACT DATA X-VALUE across all panels sharing the same X-axis domain!
     const syncGroup = getSyncGroup(`loglog-x:${xDomainKey}`);
 
+    const dimmedStroke = hexWithAlpha(mutedColor, "66");
+
     const uSeries: uPlot.Series[] = [
       {},
       ...curAligned.expanded.map((s) => ({
         label: s.label,
-        stroke: s.ghost ? hexWithAlpha(s.color, "36") : s.color,
-        width: s.ghost ? 1 : 2.1,
-        dash: s.dash,
+        stroke: s.dimmed ? dimmedStroke : s.ghost ? hexWithAlpha(s.color, "36") : s.color,
+        width: s.ghost ? 1 : s.dimmed ? 1.3 : 2.1,
+        dash: s.dimmed ? (s.dash ?? [4, 4]) : s.dash,
         spanGaps: true,
         show: true,
         points: {
-          show: (u: uPlot) => !s.ghost && u.data[0].length <= 45,
+          show: (u: uPlot) => !s.ghost && !s.dimmed && u.data[0].length <= 45,
           size: 5,
           fill: s.color,
         },
@@ -2044,6 +2066,8 @@ export function MetricChart({
   useEffect(() => {
     const plot = plotRef.current;
     if (!plot) return;
+    const cs = getComputedStyle(document.documentElement);
+    const mutedColor = cs.getPropertyValue("--muted").trim() || "#8b949e";
     const metas = expandedMetaRef.current;
     for (let i = 0; i < metas.length; i++) {
       const m = metas[i];
@@ -2051,13 +2075,17 @@ export function MetricChart({
       if (!uSer) continue;
       const baseId = m.ghost ? m.id.replace(/::ghost$/, "") : m.id;
       const isMatch = highlightedId !== null && baseId === highlightedId;
-      const isDimmed = highlightedId !== null && !isMatch;
-      const color = m.ghost
-        ? hexWithAlpha(m.color, isDimmed ? "14" : "36")
-        : isDimmed
-          ? hexWithAlpha(m.color, "2e")
-          : m.color;
-      const strokeW = m.ghost ? 1 : isMatch ? 3.2 : 2.1;
+      const isOtherDimmed = highlightedId !== null && !isMatch;
+      const color = m.dimmed
+        ? isMatch
+          ? hexWithAlpha(mutedColor, "cc")
+          : hexWithAlpha(mutedColor, isOtherDimmed ? "24" : "66")
+        : m.ghost
+          ? hexWithAlpha(m.color, isOtherDimmed ? "14" : "36")
+          : isOtherDimmed
+            ? hexWithAlpha(m.color, "2e")
+            : m.color;
+      const strokeW = m.ghost ? 1 : m.dimmed ? (isMatch ? 2.2 : 1.3) : isMatch ? 3.2 : 2.1;
       uSer.stroke = () => color;
       uSer.width = strokeW;
     }
@@ -2119,7 +2147,7 @@ export function MetricChart({
       zeroLine: showZeroLine,
       // The SVG is always drawn on white: use the light-surface palette steps whatever the UI theme.
       series: computedSeries
-        .filter((s) => !mutedSeries[s.id])
+        .filter((s) => !mutedSeries[s.id] && !s.dimmed)
         .map((s) => ({ label: s.label, color: toLightSeriesColor(s.color), pts: s.pts, dash: s.dash })),
     });
     downloadBlob(
@@ -2177,15 +2205,15 @@ export function MetricChart({
   const anyMuted = computedSeries.some((s) => mutedSeries[s.id]);
   const visiblePrimarySeries = computedSeries.filter((s) => !mutedSeries[s.id]);
 
-  const scrubberSeries = useMemo(
-    () =>
-      visiblePrimarySeries.map((s) => ({
-        id: s.id,
-        color: s.color,
-        pts: aligned.filteredPtsById.get(s.id) ?? [],
-      })),
-    [visiblePrimarySeries, aligned.filteredPtsById]
-  );
+  const scrubberSeries = useMemo(() => {
+    const active = visiblePrimarySeries.filter((s) => !s.dimmed);
+    const list = active.length > 0 ? active : visiblePrimarySeries;
+    return list.map((s) => ({
+      id: s.id,
+      color: s.dimmed ? "var(--muted)" : s.color,
+      pts: aligned.filteredPtsById.get(s.id) ?? [],
+    }));
+  }, [visiblePrimarySeries, aligned.filteredPtsById]);
 
   const scrubberFullX = useMemo(
     () => getDefaultXBounds(aligned.fullXRange, effectiveLogX),
@@ -2692,17 +2720,22 @@ export function MetricChart({
                   const isMuted = Boolean(mutedSeries[s.id]);
                   const isHi = highlightedId === s.id;
                   const sample = hover ? hover.samples[s.id] : undefined;
+                  const swatchColor = s.dimmed ? "var(--muted)" : s.color;
                   return (
                     <div
                       key={s.id}
-                      class={`legend-pill ${isMuted ? "muted" : ""} ${isHi ? "highlighted" : ""}`}
-                      title="Hover to highlight curve · Click to hide/show · Shift+Click or Double-Click to solo"
+                      class={`legend-pill ${isMuted ? "muted" : ""} ${s.dimmed ? "deselected" : ""} ${isHi ? "highlighted" : ""}`}
+                      title={
+                        s.dimmed
+                          ? "Deselected run (greyed out) · Click to hide/show · Re-check in Runs sidebar to restore"
+                          : "Hover to highlight curve · Click to hide/show · Shift+Click or Double-Click to solo"
+                      }
                       onMouseEnter={() => !isMuted && setHighlightedId(s.id)}
                       onMouseLeave={() => setHighlightedId((cur) => (cur === s.id ? null : cur))}
                       onClick={(e) => toggleMute(s.id, e.shiftKey)}
                       onDblClick={() => toggleMute(s.id, true)}
                     >
-                      <LineSwatch color={s.color} dash={s.dash} />
+                      <LineSwatch color={swatchColor} dash={s.dimmed ? (s.dash ?? [4, 4]) : s.dash} />
                       <span class="legend-name">{s.label}</span>
                       {s.subLabel && <span class="legend-metric-tag">({s.subLabel})</span>}
                       <span class="legend-val">
@@ -2765,7 +2798,7 @@ export function MetricChart({
                     return (
                       <tr
                         key={s.id}
-                        class={isMuted ? "muted" : ""}
+                        class={`${isMuted ? "muted" : ""} ${s.dimmed ? "deselected" : ""}`}
                         onMouseEnter={() => !isMuted && setHighlightedId(s.id)}
                         onMouseLeave={() => setHighlightedId((cur) => (cur === s.id ? null : cur))}
                         onClick={(e) => toggleMute(s.id, e.shiftKey)}
@@ -2773,7 +2806,7 @@ export function MetricChart({
                       >
                         <td>
                           <span style={{ display: "inline-flex", alignItems: "center", gap: "7px" }}>
-                            <LineSwatch color={s.color} dash={s.dash} />
+                            <LineSwatch color={s.dimmed ? "var(--muted)" : s.color} dash={s.dimmed ? (s.dash ?? [4, 4]) : s.dash} />
                             <b>{s.label}</b>
                             {s.subLabel && <span class="legend-metric-tag">({s.subLabel})</span>}
                           </span>
@@ -2796,11 +2829,13 @@ export function MetricChart({
       <div ref={stageRef} class="panel-max-stage">
       {!aligned.data ? (
         <div class="chart-empty" style={{ height: `${effectiveHeight}px` }}>
-          {panel.kind === "delta" && runs.length < 2
-            ? "Pin a baseline and include at least 2 runs to plot Matched-X Δ"
-            : effectiveLogY || effectiveLogX
-              ? "No strictly positive (> 0) data points for Log scale — switch X or Y to Lin above"
-              : "No matching data points for current axis/filter"}
+          {runs.length === 0
+            ? "No runs selected — check runs in the sidebar to plot"
+            : panel.kind === "delta" && runs.length < 2
+              ? "Pin a baseline and include at least 2 runs to plot Matched-X Δ"
+              : effectiveLogY || effectiveLogX
+                ? "No strictly positive (> 0) data points for Log scale — switch X or Y to Lin above"
+                : "No matching data points for current axis/filter"}
         </div>
       ) : (
         <>
@@ -2871,11 +2906,11 @@ export function MetricChart({
               return (
                 <div
                   key={`dot-${s.id}`}
-                  class="chart-intersect-dot"
+                  class={`chart-intersect-dot ${s.dimmed ? "deselected" : ""}`}
                   style={{
                     left: `${hover.bboxLeft + hover.cursorLeft}px`,
                     top: `${hover.bboxTop + sample.py}px`,
-                    background: s.color,
+                    background: s.dimmed ? "var(--muted)" : s.color,
                   }}
                 />
               );
@@ -2892,14 +2927,14 @@ export function MetricChart({
                 const sample = hover.samples[s.id];
                 const rawSample = hover.rawSamples[s.id];
                 return (
-                  <div key={s.id} class="chart-tooltip-row">
+                  <div key={s.id} class={`chart-tooltip-row ${s.dimmed ? "deselected" : ""}`}>
                     <span class="chart-tooltip-label">
-                      <LineSwatch color={s.color} dash={s.dash} width={16} />
+                      <LineSwatch color={s.dimmed ? "var(--muted)" : s.color} dash={s.dimmed ? (s.dash ?? [4, 4]) : s.dash} width={16} />
                       <span>{s.label}</span>
                     </span>
                     <span class="chart-tooltip-val">
                       {sample ? `${sample.exact ? "" : "~"}${fmtValue(sample.y, effectiveUnit, false)}` : "—"}
-                      {effectiveSmooth > 0 && rawSample && (
+                      {effectiveSmooth > 0 && !s.dimmed && rawSample && (
                         <span class="chart-tooltip-raw">(raw {fmtValue(rawSample.y, effectiveUnit, false)})</span>
                       )}
                     </span>

@@ -66,6 +66,7 @@ export function ReportApp() {
     setView((prev) => ({ ...prev, ...patch }));
 
   const visibleRuns = payload.runs.filter((r) => !view.hiddenRuns.includes(r.run_key));
+  const displayedRuns = view.deselectedRunsDisplay === "dim" ? payload.runs : visibleRuns;
 
   return (
     <div class="container">
@@ -138,7 +139,7 @@ export function ReportApp() {
             return (
               <div key={blk.id} class="col-12">
                 <KpiStrip
-                  runs={payload.runs}
+                  runs={displayedRuns}
                   allRuns={payload.runs}
                   view={view}
                   readOnly
@@ -153,7 +154,7 @@ export function ReportApp() {
               <MetricChart
                 key={blk.id}
                 panel={p}
-                runs={visibleRuns}
+                runs={displayedRuns}
                 allRuns={payload.runs}
                 availableMetrics={allMetrics}
                 scalars={payload.scalars}

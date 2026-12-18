@@ -2,15 +2,18 @@ import { useState } from "preact/hooks";
 import { getRunColor } from "../lib/colors";
 import { Icon } from "./Icons";
 import { fmtTokens, fmtValue, inferUnitForMetric } from "../lib/math";
-import type { DashboardViewConfig, KpiSlot, RunMeta } from "../lib/types";
+import type { DashboardViewConfig, DeselectedRunsDisplay, KpiSlot, RunMeta } from "../lib/types";
 
 interface KpiStripProps {
   runs: RunMeta[];
   allRuns: RunMeta[];
   view: DashboardViewConfig;
   readOnly?: boolean;
+  hiddenCount?: number;
   onPinBaseline: (runKey: string) => void;
   onToggleHidden?: (runKey: string) => void;
+  onShowAllRuns?: () => void;
+  onChangeDeselectedDisplay?: (mode: DeselectedRunsDisplay) => void;
   onChangeColor?: (runKey: string, color: string) => void;
   onChangeAlias?: (runKey: string, alias: string) => void;
   onInspectRun?: (runKey: string) => void;
@@ -23,8 +26,11 @@ export function KpiStrip({
   allRuns,
   view,
   readOnly = false,
+  hiddenCount = 0,
   onPinBaseline,
   onToggleHidden,
+  onShowAllRuns,
+  onChangeDeselectedDisplay,
   onChangeColor,
   onChangeAlias,
   onInspectRun,
@@ -32,25 +38,83 @@ export function KpiStrip({
 }: KpiStripProps) {
   const [editingAlias, setEditingAlias] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState("");
+  const deselectedDisplay: DeselectedRunsDisplay = view.deselectedRunsDisplay || "hide";
 
-  // Rendered even with zero runs: it's the only way to open the KPI editor.
+  // Rendered even with zero runs: it's the only way to open the KPI editor or toggle deselected runs.
   const header =
-    !readOnly && onEditKpis ? (
-<div class="kpi-strip-head">
+    (!readOnly && (onEditKpis || hiddenCount > 0)) ? (
+      <div class="kpi-strip-head">
+        <div class="kpi-strip-title-wrap">
           <span class="kpi-strip-title">Run KPIs</span>
-          <button
-            type="button"
-            class="btn menu-trigger"
-            title="Choose which metrics these cards show, and set total steps for progress & ETA"
-            onClick={onEditKpis}
-          >
-            <Icon name="gear" size={13} />
-            Customize KPIs
-          </button>
+          {hiddenCount > 0 && (
+            <span class="badge" title="Deselected runs in the Runs selector">
+              {hiddenCount} {deselectedDisplay === "dim" ? "greyed out" : "hidden"}
+            </span>
+          )}
         </div>
+        <div class="kpi-strip-actions">
+          {hiddenCount > 0 && onChangeDeselectedDisplay && (
+            <button
+              type="button"
+              class="btn menu-trigger"
+              title={
+                deselectedDisplay === "hide"
+                  ? "Show deselected runs greyed out in KPIs and charts"
+                  : "Hide deselected runs completely from KPIs and charts"
+              }
+              onClick={() =>
+                onChangeDeselectedDisplay(deselectedDisplay === "hide" ? "dim" : "hide")
+              }
+            >
+              {deselectedDisplay === "hide" ? "Show greyed out" : "Hide unchecked"}
+            </button>
+          )}
+          {onEditKpis && (
+            <button
+              type="button"
+              class="btn menu-trigger"
+              title="Choose which metrics these cards show, and set total steps for progress & ETA"
+              onClick={onEditKpis}
+            >
+              <Icon name="gear" size={13} />
+              Customize KPIs
+            </button>
+          )}
+        </div>
+      </div>
     ) : null;
 
-  if (!runs.length) return header ? <div class="kpi-strip">{header}</div> : null;
+  if (!runs.length) {
+    if (hiddenCount > 0) {
+      return (
+        <div class="kpi-strip">
+          {header}
+          <div class="kpi-empty-bar">
+            <span>
+              All {hiddenCount} {hiddenCount === 1 ? "run is" : "runs are"} deselected.
+            </span>
+            <div class="kpi-empty-actions">
+              {onShowAllRuns && (
+                <button type="button" class="btn sm primary" onClick={onShowAllRuns}>
+                  Select all runs
+                </button>
+              )}
+              {onChangeDeselectedDisplay && deselectedDisplay === "hide" && (
+                <button
+                  type="button"
+                  class="btn sm"
+                  onClick={() => onChangeDeselectedDisplay("dim")}
+                >
+                  Show greyed out
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return header ? <div class="kpi-strip">{header}</div> : null;
+  }
 
   const isSingleRun = runs.length === 1;
   const canCompare = allRuns.length >= 2;
